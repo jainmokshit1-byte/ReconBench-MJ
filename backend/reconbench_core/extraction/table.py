@@ -142,6 +142,8 @@ class SummaryRow:
     text: str
     amount: Reading[Decimal] | None
     words: tuple[Word, ...]
+    # "subtotal": a bare amount printed just above the in-table tax rows (the taxable value).
+    kind: str = ""
 
 
 @dataclass
@@ -439,6 +441,12 @@ _TOTAL_WORD = re.compile(r"\b(TOTAL|TOTEL|SUBTOTAL|GRAND TOTAL)\b")
 _TAX_ROW = re.compile(
     r"^(?:(?:INPUT|OUTPUT|ADD|LESS)\s+)?(?:CGST|SGST|IGST|UTGST|ROUND(?:ING|ED)?\s*OFF)\b"
 )
+# Any tax label in the item body, with or without the Input/Output prefix, "Tax -" lead-in or
+# "@ 9%" suffix: "Output Tax - CGST 9%", "Input SGST @ 9%", "Central Tax", "Total IGST".
+_TAX_LABEL = re.compile(
+    r"^(?:(?:INPUT|OUTPUT|ADD|LESS|TOTAL)\s+)?(?:TAX\s*[-:]?\s*)?"
+    r"(?:CGST|SGST|IGST|UTGST|CENTRAL\s+TAX|STATE\s+TAX|INTEGRATED\s+TAX|UT\s+TAX)\b"
+)
 _ATTRIBUTE = re.compile(
     r"(:|#|\*\*\*|"
     r"^(SERIAL|S/?N|SR\.? ?NO|TAG|HSN|SAC|TYPE|VEND|EU|RE |MC|PLACE OF|ORDER|BATCH|IMEI))",
@@ -585,6 +593,16 @@ def _hsn_cell(words: Sequence[Word]) -> Reading[str] | None:
     return None
 
 
+def _tax_label_follows(rows: Sequence[TextLine], index: int, heading: Heading, height: int) -> bool:
+    """True when the next text row of the body starts with a tax label (CGST/SGST/IGST ...)."""
+    for row in rows[index + 1 : index + 3]:
+        words = [w for w in row.words if heading.band_for(w, height) in _TEXT_COLS]
+        label = norm_spaces(_row_text(words))
+        if label:
+            return _TAX_LABEL.match(_drop_leading_noise(label)) is not None
+    return False
+
+
 def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
     result = TableResult()
     found: dict[int, tuple[Heading, tuple[TextLine, ...], int]] = {}
@@ -620,7 +638,7 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
         current: Item | None = result.items[-1] if result.items else None
         open_description = False
         in_serials = False
-        for row in rows:
+        for row_index, row in enumerate(rows):
             if row.cy <= heading.y1:
                 continue
             by_col: dict[Col, list[Word]] = {}
@@ -681,6 +699,13 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                 result.summary_rows.append(SummaryRow(page.number, text, amount, tuple(row.words)))
                 break
             # "Input IGST @ 18%  18 %  800.70": the rate column holds the tax percent.
+            tax_label = _TAX_LABEL.match(_drop_leading_noise(left_text)) is not None or (
+                _TAX_LABEL.match(_drop_leading_noise(norm_spaces(description))) is not None
+            )
+            if amount is not None and not has_qty and tax_label:
+                result.summary_rows.append(SummaryRow(page.number, text, amount, tuple(row.words)))
+                open_description = False
+                continue
             if (
                 amount is not None
                 and not has_qty
@@ -691,6 +716,19 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                 open_description = False
                 continue
             has_text = sum(char.isalnum() for char in description) >= 3
+            if (
+                amount is not None
+                and not has_qty
+                and not has_rate
+                and not any(char.isalpha() for char in text)
+                and _tax_label_follows(rows, row_index, heading, height)
+            ):
+                # A bare subtotal directly above the tax rows is the taxable value.
+                result.summary_rows.append(
+                    SummaryRow(page.number, text, amount, tuple(row.words), "subtotal")
+                )
+                open_description = False
+                continue
             if amount is not None and has_text:
                 current = Item(page=page.number, row_y=row.cy)
                 in_serials = False
