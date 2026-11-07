@@ -330,3 +330,26 @@ def test_one_line_each_side_never_overrides_a_spec_conflict() -> None:
     result = align_lines((invoice,), (po_line,), _config(), explicit_link=True)[0]
 
     assert result.state is not AlignmentState.ALIGNED
+
+
+def test_a_unit_glued_to_a_dimension_aligns_with_the_spaced_form() -> None:
+    invoice = _line(1, "RF CARTRIDGE 85x300mtr Carbon", quantity="2", rate="810")
+    po = _line(1, "RF CARTRIDGE 85x300 MTR CARBON", quantity="2", rate="810")
+
+    result = align_lines((invoice,), (po,), _config())[0]
+
+    assert result.state is AlignmentState.ALIGNED
+    assert not spec_tokens_conflict(
+        normalize_item_text("RF CARTRIDGE 85x300mtr"),
+        normalize_item_text("RF CARTRIDGE 85x300 MTR"),
+    )
+
+
+def test_a_different_dimension_or_capacity_is_still_a_conflict() -> None:
+    wide = normalize_item_text("RF CARTRIDGE 110x300mtr Carbon")
+    base = normalize_item_text("RF CARTRIDGE 85x300 MTR CARBON")
+    assert spec_tokens_conflict(wide, base)
+    assert spec_tokens_conflict(normalize_item_text("RAM 16gb"), normalize_item_text("RAM 8GB"))
+    invoice = _line(1, "RF CARTRIDGE 110x300mtr Carbon", quantity="2", rate="810")
+    po = _line(1, "RF CARTRIDGE 85x300 MTR CARBON", quantity="2", rate="810")
+    assert align_lines((invoice,), (po,), _config())[0].state is not AlignmentState.ALIGNED

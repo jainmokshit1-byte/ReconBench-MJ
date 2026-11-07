@@ -38,9 +38,14 @@ _SPEC_PATTERNS = (
     re.compile(r"(?<!\w)\d+(?:\.\d+)?\s*kw\b", re.I),
     re.compile(
         r"(?<!\w)\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?"
-        r"(?:\s*[x×]\s*\d+(?:\.\d+)?)?\s*(?:mm|cm|m)?\b",
+        r"(?:\s*[x×]\s*\d+(?:\.\d+)?)?\s*(?:mm|cm|mtr|m)?\b",
         re.I,
     ),
+)
+_GLUED_UNIT = re.compile(
+    r"(?<![a-z0-9.])(\d+(?:\.\d+)?(?:\s*[x×]\s*\d+(?:\.\d+)?)*)"
+    r"(mtr|mm|cm|kg|gb|tb|mb|inch|kw|pcs|nos|ml|in|m|g|w|v|l)(?![a-z0-9])",
+    re.I,
 )
 _COLORS = {
     "black",
@@ -73,6 +78,12 @@ class NormalizedItem:
     spec_tokens: tuple[str, ...]
 
 
+def split_glued_units(text: str) -> str:
+    """Split a known unit glued to a plain number or dimension ("85x300mtr" -> "85x300 mtr")."""
+
+    return _GLUED_UNIT.sub(r"\1 \2", text)
+
+
 def normalize_vendor_name(value: str) -> str:
     """Case-fold a vendor name and remove common Indian legal suffixes/prefixes."""
 
@@ -86,6 +97,10 @@ def normalize_item_text(value: str) -> NormalizedItem:
     """Tokenize item text and separately retain product identity/specification tokens."""
 
     text = unicodedata.normalize("NFKC", value).casefold()
+    # A known unit glued to a plain number or dimension ("85x300mtr", "500gb") is split;
+    # model codes such as "ce278a" or "rtx4070" never match because letters precede the digits
+    # or the suffix is not exactly a unit.
+    text = split_glued_units(text)
     spec_tokens: set[str] = set()
     for pattern in _SPEC_PATTERNS:
         for match in pattern.finditer(text):

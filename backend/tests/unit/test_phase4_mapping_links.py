@@ -2230,3 +2230,37 @@ def test_no_reference_spent_priced_po_gives_no_link() -> None:
     spent = _po(20, _document(xml, DocType.PO)).model_copy(update={"open_balance": Decimal("0")})
     assert _document(xml, DocType.PO).lines, "fixture must have a priced line"
     assert not _result_for(resolve_links(docs, [spent]), invoice).links
+
+
+def _glued_invoice_xml() -> str:
+    return (
+        "<Invoice><InvoiceNo>INV-GLUE</InvoiceNo><InvoiceDate>20260201</InvoiceDate>"
+        "<Supplier>Acme Supplies</Supplier><TaxableTotal>2420</TaxableTotal>"
+        "<InvoiceTotal>2420</InvoiceTotal>"
+        "<Line><Description>Widget model A</Description><Qty>1</Qty>"
+        "<Rate>800</Rate><Amount>800</Amount></Line>"
+        "<Line><Description>RF CARTRIDGE 85x300mtr Carbon</Description><Qty>2</Qty>"
+        "<Rate>810</Rate><Amount>1620</Amount></Line></Invoice>"
+    )
+
+
+def _glued_po_xml() -> str:
+    return (
+        "<PurchaseOrder><OrderNo>PO-100</OrderNo><OrderDate>20260101</OrderDate>"
+        "<Supplier>Acme Supplies</Supplier><TaxableTotal>2420</TaxableTotal>"
+        "<Line><Description>Widget model A</Description><Qty>1</Qty>"
+        "<Rate>800</Rate><Amount>800</Amount></Line>"
+        "<Line><Description>RF CARTRIDGE 85x300 MTR CARBON</Description><Qty>2</Qty>"
+        "<Rate>810</Rate><Amount>1620</Amount></Line></PurchaseOrder>"
+    )
+
+
+def test_a_line_with_a_unit_glued_to_its_dimension_content_links_like_the_others() -> None:
+    invoice = _source(10, _document(_glued_invoice_xml(), DocType.INVOICE))
+    po = _po(20, _document(_glued_po_xml(), DocType.PO))
+
+    result = resolve_links([invoice], [po])[0]
+
+    linked = {link.line_no: (link.to_document_id, link.method) for link in result.links}
+    assert linked.get(1) == (po.document_id, LinkMethod.CONTENT)
+    assert linked.get(2) == (po.document_id, LinkMethod.CONTENT)

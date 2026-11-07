@@ -199,7 +199,7 @@ def test_uom_aliases_and_unknown_flag() -> None:
 def test_vendor_and_item_text_normalization() -> None:
     assert normalize_vendor_name("M/s. Acer India Pvt. Ltd.") == "acer india"
     item = normalize_item_text("ACER Laptop A515-58, 16GB RAM, 5 inch, 2 kW Silver")
-    assert item.description == "acer laptop a515 58 16gb ram 5 inch 2 kw silver"
+    assert item.description == "acer laptop a515 58 16 gb ram 5 inch 2 kw silver"
     assert "16gb" in item.spec_tokens
     assert "a515-58" in item.spec_tokens
     assert "5inch" in item.spec_tokens
@@ -212,3 +212,35 @@ def test_line_type_uses_configurable_charge_keywords() -> None:
     assert classify_line_type("Packing and handling") is LineType.CHARGE
     assert classify_line_type("Steel bolt") is LineType.GOODS
     assert classify_line_type("Service Fee", ("service fee",)) is LineType.CHARGE
+
+
+@pytest.mark.parametrize(
+    ("raw", "words"),
+    [
+        ("RF CARTRIDGE 85x300mtr Carbon", "rf cartridge 85x300 mtr carbon"),
+        ("SSD 500gb", "ssd 500 gb"),
+        ("RAM 16GB", "ram 16 gb"),
+        ("Disk 1tb", "disk 1 tb"),
+        ("Monitor 27inch", "monitor 27 inch"),
+        ("Rod 2.5mm", "rod 2 5 mm"),
+        ("Bulb 650w", "bulb 650 w"),
+        ("Cable 100m", "cable 100 m"),
+        ("Rice 5kg", "rice 5 kg"),
+    ],
+)
+def test_unit_glued_to_a_number_is_split(raw: str, words: str) -> None:
+    assert normalize_item_text(raw).description == words
+
+
+@pytest.mark.parametrize(
+    "code", ["CE278A", "W2310A", "TN2570XL", "RTX4070", "166A", "222A", "85x300mtrs", "5kgs"]
+)
+def test_model_codes_and_unknown_suffixes_stay_whole(code: str) -> None:
+    assert normalize_item_text(f"toner {code}").description == f"toner {code.casefold()}"
+
+
+def test_glued_and_spaced_dimension_share_one_spec_token() -> None:
+    glued = normalize_item_text("RF CARTRIDGE 85x300mtr Carbon")
+    spaced = normalize_item_text("RF CARTRIDGE 85x300 MTR CARBON")
+    assert glued.spec_tokens == spaced.spec_tokens
+    assert "85x300mtr" in glued.spec_tokens

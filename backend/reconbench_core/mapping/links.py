@@ -20,7 +20,11 @@ from reconbench_core.align import (
 )
 from reconbench_core.extraction.handwritten_refs import short_of
 from reconbench_core.extraction.pages import split_unconfirmed
-from reconbench_core.normalize import canonicalize_document_number, parse_decimal
+from reconbench_core.normalize import (
+    canonicalize_document_number,
+    parse_decimal,
+    split_glued_units,
+)
 from reconbench_core.schema import (
     DecimalValue,
     DocLine,
@@ -1492,11 +1496,19 @@ def _part_identity(invoice_line: DocLine, po_line: DocLine, config: MappingConfi
             )
             if value
         ).upper()
-        return {
+        # "85x300mtr" and "85x300 MTR" must yield the same model tokens.
+        text = split_glued_units(text)
+        tokens = {
             token
             for token in re.findall(r"[A-Z0-9]+(?:[-/][A-Z0-9]+)*", text)
             if re.search(r"[A-Z]", token) and re.search(r"\d", token) and len(token) >= 3
         }
+        # A capacity or size stays an identity token whether or not a space precedes the unit.
+        tokens.update(
+            re.sub(r"\s+", "", match)
+            for match in re.findall(r"(?<![A-Z0-9.])\d+(?:\.\d+)?\s*(?:GB|TB|MB|KW|INCH)\b", text)
+        )
+        return tokens
 
     left_tokens = model_tokens(invoice_line)
     right_tokens = model_tokens(po_line)
