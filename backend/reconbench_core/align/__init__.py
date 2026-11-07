@@ -400,8 +400,31 @@ def align_lines(
         for row_index, column_index in zip(row_indexes, column_indexes, strict=True)
     }
 
+    # One line on each side under a printed PO reference, wording at least at the single-line
+    # floor, the same quantity, rate and amount and no conflicting spec: nothing else it could
+    # be. A different product with equal numbers stays below the floor (SCN-08).
+    single_identical = (
+        explicit_single_line
+        and len(invoice_goods) == 1
+        and scores[0][0] >= _eligible_floor(config, explicit_single_line)
+        and _commercially_identical(invoice_goods[0], sorted_pos[0])
+        and _field_value(invoice_goods[0].amount) == _field_value(sorted_pos[0].amount)
+        and not spec_tokens_conflict(
+            normalize_item_text(_field_value(invoice_goods[0].description) or ""),
+            normalize_item_text(_field_value(sorted_pos[0].description) or ""),
+        )
+    )
     for row_index, invoice_line in enumerate(invoice_goods):
         selected = assigned.get(row_index)
+        if single_identical:
+            score = scores[row_index][0]
+            result_by_line[_line_key(invoice_line)] = AlignmentResult(
+                invoice_line_no=invoice_line.line_no,
+                po_line_no=sorted_pos[0].line_no,
+                score=score,
+                state=AlignmentState.ALIGNED,
+            )
+            continue
         floor = _eligible_floor(config, explicit_single_line)
         if selected is None or scores[row_index][selected] < floor:
             candidates = [

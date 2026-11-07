@@ -669,6 +669,106 @@ def _line_freight(line: DocLine) -> Decimal | None:
     return freight if freight.is_finite() else None
 
 
+def _unpriced(work: _LineWork) -> bool:
+    """A goods line linked to a PO read without lines: nothing to align it with."""
+
+    return (
+        work.po is not None
+        and work.po_line is None
+        and work.alignment is not None
+        and work.alignment.state is AlignmentState.UNLINKED
+        and (_line_amount(work.line) or _ZERO) != _ZERO
+    )
+
+
+def _po_total_reference(
+    po: ReconciliationDocument,
+    documents: dict[UUID, ReconciliationDocument],
+    active_links: tuple[ReconciliationLink, ...],
+) -> Decimal | None:
+    """The PO's taxable total, else the taxable total of the GRNs received against it."""
+
+    po_total = _taxable(po.document)
+    if po_total is not None:
+        return po_total
+    grn_totals = [
+        _taxable(documents[link.from_document_id].document)
+        for link in active_links
+        if link.to_document_id == po.document_id
+        and link.from_document_id in documents
+        and documents[link.from_document_id].document.header.doc_type is DocType.GRN
+    ]
+    known = [total for total in grn_totals if total is not None]
+    return sum(known, _ZERO) if known and len(known) == len(grn_totals) else None
+
+
+def _po_total_line(
+    work: _LineWork,
+    amount: Decimal,
+    group_total: Decimal,
+    reference: Decimal | None,
+    config: ReconciliationConfig,
+    vendor_id: UUID | None,
+) -> Decimal | None:
+    """Compare lines billed against a PO without lines with that PO's (or its GRNs') total.
+
+    Returns this line's share of the reference, or None when nothing could be compared;
+    an uncompared line is never left Matched with nothing paid (HZ-3).
+    """
+
+    if reference is None:
+        _add_work_check(
+            work,
+            _make_check(
+                "s5.po_total",
+                CheckOutcome.REVIEW,
+                code=ReasonCode.ITEM_UNSURE,
+                level=ReasonLevel.REVIEW,
+                actual=group_total,
+                evidence={
+                    "message": "The PO and its GRNs were read without lines or totals, so the "
+                    "invoice amount could not be compared."
+                },
+            ),
+            ReasonCode.ITEM_UNSURE,
+        )
+        work.payable_taxable = _ZERO
+        work.at_risk = amount
+        return None
+    rule = _rule(config, "total_vs_expected", vendor_id, None)
+    variance = group_total - reference
+    high = variance > _ZERO
+    if _tolerance_pass(group_total, reference, rule):
+        outcome, reason, level = CheckOutcome.PASS, None, None
+    else:
+        reason = ReasonCode.RATE_HIGH if high else ReasonCode.RATE_LOW
+        outcome = CheckOutcome.FAIL if high else CheckOutcome.WARN
+        level = ReasonLevel.FAIL if high else ReasonLevel.WARN
+    _add_work_check(
+        work,
+        _make_check(
+            "s5.po_total",
+            outcome,
+            code=reason,
+            level=level,
+            expected=reference,
+            actual=group_total,
+            variance=variance,
+            tolerance=rule,
+            evidence={"basis": "PO or GRN taxable total; the PO has no lines"},
+        ),
+        reason,
+    )
+    if config.payable_rate_mode == "hold" and reason is ReasonCode.RATE_HIGH:
+        work.payable_taxable = _ZERO
+    elif high:
+        work.payable_taxable = amount * reference / group_total
+    else:
+        work.payable_taxable = amount
+    work.at_risk = amount - work.payable_taxable
+    return reference * amount / group_total
+
+
 def _lump_sum_line(
     work: _LineWork,
     amount: Decimal,
@@ -915,6 +1015,12 @@ def _apply_financial_checks(
 
         arithmetic_rule = _rule(config, "arithmetic", invoice.vendor_id, None)
         freight_shares, freight_printed = _spread_freight_shares(invoice.document, arithmetic_rule)
+        unpriced_totals: dict[UUID, Decimal] = {}
+        for work in invoice_works:
+            if _unpriced(work) and work.po is not None:
+                unpriced_totals[work.po.document_id] = unpriced_totals.get(
+                    work.po.document_id, _ZERO
+                ) + (_line_amount(work.line) or _ZERO)
         for work in sorted(invoice_works, key=lambda item: item.line.line_no):
             amount = _line_amount(work.line)
             work.line_taxable = amount or _ZERO
@@ -1228,6 +1334,17 @@ def _apply_financial_checks(
                 else:
                     work.payable_taxable = _ZERO
                     work.at_risk = work.line_taxable
+            elif _unpriced(work) and work.po is not None and amount:
+                share = _po_total_line(
+                    work,
+                    amount,
+                    unpriced_totals[work.po.document_id],
+                    _po_total_reference(work.po, documents, _active_links(snapshot)),
+                    config,
+                    invoice.vendor_id,
+                )
+                if share is not None:
+                    expected += share
             rate = _tax_rate_for_line(work)
             if rate is None and _taxable(invoice.document) not in (None, _ZERO):
                 header_tax = sum(

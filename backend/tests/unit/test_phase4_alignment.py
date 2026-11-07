@@ -278,3 +278,55 @@ def test_equal_quantity_and_rate_never_override_a_spec_conflict() -> None:
     result = align_lines((invoice,), (po,), _config())[0]
 
     assert result.state is AlignmentState.UNSURE
+
+
+def test_one_line_each_side_with_a_printed_po_and_equal_qty_and_rate_is_aligned() -> None:
+    # A licence billed under the reseller's product name against the buyer's own wording.
+    invoice = _line(
+        1, "CAD Pro 2027 ELD commercial annual subscription", quantity="1", rate="28500"
+    )
+    po_line = _line(
+        1,
+        "Licence renewal CAD Pro new commercial single user annual subscription",
+        quantity="1",
+        rate="28500",
+    )
+
+    result = align_lines((invoice,), (po_line,), _config(), explicit_link=True)[0]
+
+    assert result.po_line_no == 1
+    assert result.state is AlignmentState.ALIGNED
+
+
+def test_one_line_each_side_needs_a_printed_po_and_exact_qty_and_rate() -> None:
+    invoice = _line(1, "Vendor CAD Pro 2027 ELD annual subscription", quantity="1", rate="28500")
+    po_line = _line(
+        1, "License renewal CAD Pro new commercial single user", quantity="1", rate="28500"
+    )
+    other_rate = _line(
+        1, "License renewal CAD Pro new commercial single user", quantity="1", rate="28400"
+    )
+
+    content_link = align_lines((invoice,), (po_line,), _config(), explicit_link=False)[0]
+    rate_differs = align_lines((invoice,), (other_rate,), _config(), explicit_link=True)[0]
+
+    assert content_link.state is not AlignmentState.ALIGNED
+    assert rate_differs.state is not AlignmentState.ALIGNED
+
+
+def test_one_line_each_side_never_aligns_a_different_product() -> None:
+    invoice = _line(1, "Office chair ergonomic mesh", quantity="1", rate="28500")
+    po_line = _line(1, "Network switch 24 port managed", quantity="1", rate="28500")
+
+    result = align_lines((invoice,), (po_line,), _config(), explicit_link=True)[0]
+
+    assert result.state is not AlignmentState.ALIGNED
+
+
+def test_one_line_each_side_never_overrides_a_spec_conflict() -> None:
+    invoice = _line(1, "Dell laptop 16GB RAM 512GB SSD", quantity="1", rate="60000")
+    po_line = _line(1, "Dell laptop 8GB RAM 256GB SSD", quantity="1", rate="60000")
+
+    result = align_lines((invoice,), (po_line,), _config(), explicit_link=True)[0]
+
+    assert result.state is not AlignmentState.ALIGNED

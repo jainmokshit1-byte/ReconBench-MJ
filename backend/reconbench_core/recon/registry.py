@@ -44,6 +44,7 @@ CHECK_REGISTRY = (
     CheckDefinition("s5.grand_total", 1, "S5"),
     CheckDefinition("s5.header_totals_read", 1, "S5"),
     CheckDefinition("s5.line_math", 1, "S5"),
+    CheckDefinition("s5.po_total", 1, "S5"),
     CheckDefinition("s5.lump_sum", 1, "S5"),
     CheckDefinition("s5.taxable_sum", 1, "S5"),
     CheckDefinition("s5.total_vs_expected", 1, "S5"),
