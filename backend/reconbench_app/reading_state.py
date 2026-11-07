@@ -37,10 +37,29 @@ MERGE_FAILED: Final = "AI_READING_MERGE_FAILED"
 _DOCUMENTS = metadata.tables["document"]
 
 
-def ready_clause(document: sa.Table = _DOCUMENTS) -> sa.ColumnElement[bool]:
-    """The filter every mapping, vendor and reconciliation load applies."""
+POSSIBLE_DUPLICATE: Final = "POSSIBLE_DUPLICATE"
+"""Warning code of a PO/GRN held back as a possible second copy of an active document."""
 
-    return document.c.reading_state == READY
+
+def ready_clause(document: sa.Table = _DOCUMENTS) -> sa.ColumnElement[bool]:
+    """The filter every mapping, vendor and reconciliation load applies.
+
+    A PO/GRN with an open ``POSSIBLE_DUPLICATE`` warning is held out of linking and the
+    PO ledger until a person removes one of the copies.
+    """
+
+    warning = metadata.tables["document_warning"]
+    held = (
+        sa.select(sa.literal(1))
+        .where(
+            warning.c.workspace_id == document.c.workspace_id,
+            warning.c.document_id == document.c.id,
+            warning.c.code == POSSIBLE_DUPLICATE,
+            warning.c.resolved_at.is_(None),
+        )
+        .exists()
+    )
+    return sa.and_(document.c.reading_state == READY, ~held)
 
 
 def _set(
@@ -238,6 +257,7 @@ __all__ = [
     "NOT_ELIGIBLE",
     "NOT_QUEUED",
     "PAGES_FAILED",
+    "POSSIBLE_DUPLICATE",
     "READY",
     "STALLED",
     "WAITING",
