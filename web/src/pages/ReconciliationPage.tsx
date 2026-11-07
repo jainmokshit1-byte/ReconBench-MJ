@@ -210,6 +210,7 @@ export function ReconciliationPage() {
   }, []);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailEtag, setDetailEtag] = useState('"1"');
+  const [detailReload, setDetailReload] = useState(0);
   const selectedCaseId = searchParams.get("case_id");
   // A run opened from Mapping or the Run button covers invoices of any date, so its cases
   // are shown without the period's date filter until the user picks dates again.
@@ -371,7 +372,7 @@ export function ReconciliationPage() {
       if (!cancelled) setDetailLoading(false);
     });
     return () => { cancelled = true; };
-  }, [selectedCaseId]);
+  }, [selectedCaseId, detailReload]);
 
   useEffect(() => {
     if (!exportJob || !["queued", "building"].includes(exportJob.status)) return;
@@ -470,14 +471,17 @@ export function ReconciliationPage() {
   };
 
   const selectCase = useCallback((caseId: string | null) => {
-    if (caseId) setDetail(null);
+    // A click on the case already in the URL changes no search param, so the loading effect
+    // would not run: reload it instead of clearing it.
+    if (caseId && caseId === selectedCaseId) setDetailReload((count) => count + 1);
+    else if (caseId) setDetail(null);
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       if (caseId) next.set("case_id", caseId);
       else next.delete("case_id");
       return next;
     });
-  }, [setSearchParams]);
+  }, [selectedCaseId, setSearchParams]);
 
   const selectedItem = items.find((item) => item.case_id === selectedCaseId);
   const detailCase = detail?.case;

@@ -32,8 +32,10 @@ from reconbench_core.recon.engine import _duplicate_number_key as duplicate_numb
 from reconbench_core.schema import DocType, Document
 from sqlalchemy.engine import Connection, RowMapping
 
+from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 from reconbench_app.document_identity import is_verified_field
+from reconbench_app.reading_state import POSSIBLE_DUPLICATE
 
 # Below the default extraction gate (0.70, LOW_CONFIDENCE_DATA) a number is "read at low
 # confidence": a match on it is held as possible, never blocked as certain.
@@ -219,6 +221,173 @@ def doc_no_text(document: Document) -> str | None:
     return str(value)[:256] if value not in (None, "") else None
 
 
+def _find_other_copy(
+    connection: Connection,
+    *,
+    workspace_id: UUID,
+    document_id: UUID,
+) -> RowMapping | None:
+    """The oldest other active PO/GRN with this type, number and supplier, from another file."""
+
+    document = metadata.tables["document"]
+    version = metadata.tables["document_version"]
+    source = metadata.tables["source_file"]
+    mine = connection.execute(
+        sa.select(
+            document.c.doc_type,
+            document.c.canonical_doc_no,
+            document.c.vendor_identity,
+            version.c.vendor_gstin,
+            version.c.source_file_id,
+        )
+        .select_from(document.join(version, version.c.id == document.c.current_version_id))
+        .where(document.c.workspace_id == workspace_id, document.c.id == document_id)
+    ).one_or_none()
+    if mine is None or mine.doc_type not in {DocType.PO.value, DocType.GRN.value}:
+        return None
+    if not mine.canonical_doc_no:
+        return None
+    same_vendor = []
+    if mine.vendor_identity:
+        same_vendor.append(document.c.vendor_identity == mine.vendor_identity)
+    if mine.vendor_gstin:
+        same_vendor.append(version.c.vendor_gstin == mine.vendor_gstin)
+    if not same_vendor:
+        return None
+    return (
+        connection.execute(
+            sa.select(
+                document.c.id,
+                document.c.doc_no,
+                source.c.display_name.label("file_name"),
+            )
+            .select_from(
+                document.join(version, version.c.id == document.c.current_version_id).join(
+                    source, source.c.id == version.c.source_file_id
+                )
+            )
+            .where(
+                document.c.workspace_id == workspace_id,
+                document.c.id != document_id,
+                document.c.doc_type == mine.doc_type,
+                document.c.canonical_doc_no == mine.canonical_doc_no,
+                document.c.withdrawn_at.is_(None),
+                version.c.source_file_id != mine.source_file_id,
+                sa.or_(*same_vendor),
+            )
+            .order_by(document.c.first_seen_at, document.c.id)
+            .limit(1)
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
+def hold_possible_copy(
+    connection: Connection,
+    *,
+    workspace_id: UUID,
+    document_id: UUID,
+    version_id: UUID | None,
+    file_id: UUID,
+) -> UUID | None:
+    """Open a POSSIBLE_DUPLICATE warning when a new PO/GRN repeats an active one.
+
+    The new document is kept but ``reading_state.ready_clause`` leaves it out of linking
+    and the PO ledger until a person removes one of the copies. Returns the other
+    document's id when held.
+    """
+
+    other = _find_other_copy(connection, workspace_id=workspace_id, document_id=document_id)
+    if other is None:
+        return None
+    warning = metadata.tables["document_warning"]
+    already = connection.scalar(
+        sa.select(warning.c.id)
+        .where(
+            warning.c.workspace_id == workspace_id,
+            warning.c.document_id == document_id,
+            warning.c.code == POSSIBLE_DUPLICATE,
+            warning.c.resolved_at.is_(None),
+        )
+        .limit(1)
+    )
+    if already is not None:
+        return cast(UUID, other["id"])
+    number = other["doc_no"] or "(no number)"
+    connection.execute(
+        sa.insert(warning).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            document_id=document_id,
+            document_version_id=version_id,
+            source_file_id=file_id,
+            code=POSSIBLE_DUPLICATE,
+            level="warning",
+            message=(
+                f"Possible duplicate of {number} already imported from "
+                f"{other['file_name']}. It is not used for linking or the PO ledger "
+                "until one of the two copies is removed."
+            ),
+            detail={"other_document_id": str(other["id"])},
+        )
+    )
+    return cast(UUID, other["id"])
+
+
+def release_held_copies(
+    connection: Connection,
+    *,
+    workspace_id: UUID,
+    removed_document_ids: list[UUID],
+) -> list[tuple[UUID, UUID | None]]:
+    """Clear the warning of every copy that was held against a document now withdrawn.
+
+    A copy that still repeats another active document is held again. Returns the
+    released ``(document_id, source_file_id)`` pairs.
+    """
+
+    if not removed_document_ids:
+        return []
+    warning = metadata.tables["document_warning"]
+    removed = {str(item) for item in removed_document_ids}
+    rows = connection.execute(
+        sa.select(
+            warning.c.id,
+            warning.c.document_id,
+            warning.c.source_file_id,
+            warning.c.document_version_id,
+            warning.c.detail,
+        )
+        .where(
+            warning.c.workspace_id == workspace_id,
+            warning.c.code == POSSIBLE_DUPLICATE,
+            warning.c.resolved_at.is_(None),
+        )
+        .with_for_update()
+    ).all()
+    released: list[tuple[UUID, UUID | None]] = []
+    for row in rows:
+        other_id = (row.detail or {}).get("other_document_id")
+        if other_id not in removed or row.document_id is None:
+            continue
+        connection.execute(
+            sa.update(warning).where(warning.c.id == row.id).values(resolved_at=sa.func.now())
+        )
+        if row.source_file_id is not None:
+            held_again = hold_possible_copy(
+                connection,
+                workspace_id=workspace_id,
+                document_id=cast(UUID, row.document_id),
+                version_id=cast(UUID | None, row.document_version_id),
+                file_id=cast(UUID, row.source_file_id),
+            )
+            if held_again is not None:
+                continue
+        released.append((cast(UUID, row.document_id), cast(UUID | None, row.source_file_id)))
+    return released
+
+
 __all__ = [
     "NUMBER_CONFIDENCE_FLOOR",
     "DuplicateMatch",
@@ -226,4 +395,6 @@ __all__ = [
     "doc_no_text",
     "find_invoice_duplicate",
     "hold_for",
+    "hold_possible_copy",
+    "release_held_copies",
 ]

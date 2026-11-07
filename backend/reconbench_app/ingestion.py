@@ -90,6 +90,8 @@ from reconbench_app.duplicates import (
     doc_no_text,
     find_invoice_duplicate,
     hold_for,
+    hold_possible_copy,
+    release_held_copies,
 )
 from reconbench_app.extraction.engine import DEFAULT_ENGINE
 from reconbench_app.extraction.vision_pages import vision_pages_isolated
@@ -1502,6 +1504,30 @@ class IngestionService:
                     else None,
                 },
             )
+        withdrawn = [
+            cast(UUID, row["id"])
+            for row in rows
+            if connection.scalar(
+                sa.select(document.c.withdrawn_at).where(
+                    document.c.workspace_id == workspace_id, document.c.id == row["id"]
+                )
+            )
+            is not None
+        ]
+        for released_id, released_file in release_held_copies(
+            connection, workspace_id=workspace_id, removed_document_ids=withdrawn
+        ):
+            # The copy held against the removed one may now be used: read its supplier and
+            # links, and rebuild its ledger if it is a PO.
+            if released_file is not None:
+                self.queue.enqueue("resolve_vendors", file_id=released_file, connection=connection)
+            released_type = connection.scalar(
+                sa.select(document.c.doc_type).where(
+                    document.c.workspace_id == workspace_id, document.c.id == released_id
+                )
+            )
+            if released_type == "po":
+                dirty_scopes.add(("po", released_id))
         for scope_kind, scope_id in dirty_scopes:
             self._mark_dirty_scope(
                 connection,
@@ -3346,6 +3372,16 @@ class IngestionService:
                 },
             )
             return "alternative", document_id, version_id
+        if created and header.doc_type in {DocType.PO, DocType.GRN}:
+            # The same PO/GRN read from another file (a scan after a Tally export): keep it,
+            # warn, and hold it out of linking and the PO ledger until one copy is removed.
+            hold_possible_copy(
+                connection,
+                workspace_id=workspace_id,
+                document_id=document_id,
+                version_id=version_id,
+                file_id=file_id,
+            )
         if header.doc_type is DocType.PO:
             connection.execute(
                 sa.update(document_table)
