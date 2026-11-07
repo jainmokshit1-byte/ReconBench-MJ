@@ -16,11 +16,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/backend
 WORKDIR /app
 COPY --from=uv /uv /uvx /bin/
+# Docker's network resolves IPv6 addresses it cannot reach; try IPv4 first so downloads
+# do not fail at random with "client error (Connect)".
+RUN echo 'precedence ::ffff:0:0/96  100' >> /etc/gai.conf
+# Dependencies before the code: a code-only change reuses this layer and downloads nothing.
 COPY backend/pyproject.toml backend/uv.lock /app/backend/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --project /app/backend --locked --no-dev --no-install-project
 COPY backend/alembic.ini /app/backend/alembic.ini
 COPY backend/migrations /app/backend/migrations
 COPY backend/reconbench_core /app/backend/reconbench_core
 COPY backend/reconbench_app /app/backend/reconbench_app
-RUN uv sync --project /app/backend --locked --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --project /app/backend --locked --no-dev
 EXPOSE 8000
 CMD ["/app/backend/.venv/bin/uvicorn", "reconbench_app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
