@@ -1,5 +1,5 @@
 # Project status
-Last verified: 2026-11-04, live as live-20261104-b18 (re-read with rules, GRN link confirm, override, field errors; engine 0.1.17, migration 0037, D126) (pushed to origin/main; branch renamed from phase2-hosted-ci); switch on rules (version 48); 152 ai_request; KI-006 root cause found, fix deferred; step-10 record still owed
+Last verified: 2026-11-07, live as live-20261107-b19 (no Matched with nothing compared, tax rows in item tables, duplicate hold, build fix; engine 0.1.18, migration 0037, D127) (pushed to origin/main; branch renamed from phase2-hosted-ci); switch on rules (version 48); 152 ai_request; KI-006 root cause found, fix deferred; step-10 record still owed
 
 ## Components
 Status: working-verified | implemented-untested | partial | stub | broken | not-found | unknown

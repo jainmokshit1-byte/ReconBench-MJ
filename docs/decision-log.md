@@ -2717,3 +2717,32 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - the first build was interrupted by a Docker engine restart. Live stayed on b17, the counts were re-checked unchanged, and the second build was OK;
   - setup kept 0037; `/readyz` 200; new code in api, worker and ai-worker; 0 log errors; all counters unchanged.
 - **Rollback:** re-tag `:pre-b18` → `:latest`, then `docker compose up -d api worker ai-worker`. No migration to undo.
+
+## D127 - b19 live: no Matched with nothing compared, tax rows in item tables, cross-format duplicate hold; build fix (7 Nov 2026)
+- **What:** engine 0.1.18 (rules hash `6a86b7ac…`), Alembic 0037 unchanged. Tag `live-20261107-b19`. One lead plus two Sonnet sub-agents.
+- **Changes:**
+  - **HZ-3 fix:** `s5.po_total`. An invoice line linked to a PO read without lines (alignment UNLINKED) was left Matched with nothing compared and payable 0. It is now compared with the PO's taxable total, else the linked GRNs' taxable total: within `total_vs_expected` it passes; above is RATE_HIGH; below is RATE_LOW; with no total it needs review (ITEM_UNSURE).
+  - **Single line:** one goods line on each side under a printed PO reference, wording at or above the single-line floor, equal quantity, rate and amount, and no spec conflict → aligned. SCN-08 (a different product with equal numbers) still gives ITEM_NOT_ON_PO.
+  - **Tax rows inside the item table:** "Input/Output CGST/SGST @ x%" rows, including a right-aligned label spilling into the quantity column, are tax summary rows, not items. A subtotal row above them is taxable; a Total row after them is grand only.
+    - Verified on a real scanned PO: before, taxable 33,630 with no tax and 3 lines; after, 28,500 / 2,565 / 2,565 / 33,630 with 1 line. GRN and invoice were unchanged.
+    - The synthetic spill-over test does not reproduce the real layout; it is recorded as such.
+  - **Cross-format duplicate:** a new PO/GRN repeating an active one from another file (same type, number and vendor/GSTIN) gets an open `POSSIBLE_DUPLICATE` warning and is left out of vendor, link and ledger loads (`reading_state.ready_clause`) until a copy is removed.
+  - **Web:** clicking the case already in the URL reloads it.
+- **Build root cause and fix (`deploy/backend.Dockerfile`):**
+  - (1) Docker's network resolves IPv6 addresses it cannot reach, so uv downloads failed at random ("client error (Connect)"; also behind the b16 retry). IPv4 is now preferred via `/etc/gai.conf` in the build.
+  - (2) The code was copied before `uv sync`, so every code change re-downloaded all 136 packages. Packages are now installed first in a cached layer, with a uv cache mount.
+  - Proven: a code-only rebuild took 4 s, the package layer was CACHED and 1 package was installed.
+- **Verified:**
+  - offline suite 1688 passed;
+  - integration 97 passed (79 plus `test_pd2f` 18 run alone);
+  - web 96 passed (the HealthPage flake passed on re-run), tsc and lint clean;
+  - mypy --strict, lint-imports, purity, rules hash and engine version pass.
+- **Replay on a fresh copy of live (all invoices, re-mapped):** §10 still Matched, now payable ₹400 (was ₹0). Every previously reconciled invoice is unchanged and there are 0 new Matched. The new link versions are suggested only.
+- **Deploy:**
+  - pre-checks: queue 0; Alembic 0037; switch AI v49 (owner's);
+  - backup `live-db-20261107-b19.dump` (7,997,701 bytes), restored with 59 tables identical;
+  - `:pre-b19` rollback tags;
+  - two builds failed on PyPI before the fix (live stayed on b18); the fixed build passed;
+  - `/readyz` 200; 0.1.18 in api, worker and ai-worker; 0 log errors; counters unchanged.
+- **Rollback:** re-tag `:pre-b19` → `:latest` and `docker compose up -d api worker ai-worker`. No migration.
+- **Open:** existing duplicate copies already in the workspace are not held retroactively (only new uploads). A name-only scan against a GSTIN-bearing copy is not caught.
