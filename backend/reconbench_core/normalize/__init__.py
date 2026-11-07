@@ -17,6 +17,7 @@ from reconbench_core.normalize.text import (
     normalize_item_text,
     normalize_uom,
     normalize_vendor_name,
+    split_glued_units,
 )
 
 __all__ = [
@@ -36,5 +37,6 @@ __all__ = [
     "normalize_vendor_name",
     "parse_date",
     "parse_decimal",
+    "split_glued_units",
     "validate_gstin",
 ]

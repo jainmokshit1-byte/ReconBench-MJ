@@ -124,7 +124,7 @@ def _spec_category(token: str) -> str | None:
         return "screen_size"
     if re.fullmatch(r"\d+(?:\.\d+)?kw", token):
         return "power"
-    if re.fullmatch(r"\d+(?:\.\d+)?x\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)?(?:mm|cm|m)?", token):
+    if re.fullmatch(r"\d+(?:\.\d+)?x\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)?(?:mm|cm|mtr|m)?", token):
         return "dimensions"
     if token in _COLORS:
         return "colour"
