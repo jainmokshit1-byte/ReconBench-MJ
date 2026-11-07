@@ -10,13 +10,36 @@ This is the single authoritative accuracy plan. The other authoritative plan is 
 
 | | |
 |---|---|
-| Date / last decision | 29 Oct 2026 / **D106** (D106: PD-1b + PD-1c live; D100: demo workflow on live, fix2: one-click confirm, confirmations kept, engine 0.1.10, run view, AI providers screen; D99: live deploy for the 22 Oct demo, **AC-INT1 expedited for demo**, queue fan-out fix, app rehearsal; D93–D98: the owner's queue run of 21–22 Oct; D78 was the consolidation; engineering since: D82 WI-PV1, D85 WI-PV2; D83/D84 plan and owner decisions; D86 cards WI-D4f and WI-IMP1 and the approvals for the August dumps; D87 S06 truth correction and Tier S pool links; D88 match rule; D89 WI-D4f results, detour closed; D90 chosen order, no self-support, WI-PERF1 targets; D91 WI-PV3 done, WI-Q2 design; D92 WI-PV3b recorded, WI-Q2 built and measured) |
+| Date / last decision | 7 Nov 2026 / **D126** + hotfix b18-1 (live `live-20261104-b18-1`, engine 0.1.17, Alembic 0037). Earlier history in the row text of D106 and the decision log. |
 | Main-plan anchors | [Task 4.9](ReconBench_Implementation_Plan.md) (PDF extractor; gate ≥ 97% critical-field accuracy, no field < 95%; "blocked until real PDFs exist"), **Task 4.9b** (scanned-invoice OCR, G-30: it is **not in the main plan**; see [`gates/phase-4.md`](gates/phase-4.md) "Task 4.9b" and decision-log G-30), [Task 4.17](ReconBench_Implementation_Plan.md) (AI assist), and the [Phase 4 exit gate](ReconBench_Implementation_Plan.md) (TRD M3). G-07 is the register row for real samples, not the exit gate itself. |
-| Branch / tree | `phase2-hosted-ci`; 166 uncommitted entries at the end of D85 (97 modified, 69 untracked; 159 at the start of that session); the patches `work/patches/wi-pv1.patch` and `wi-pv2.patch` isolate the WI-PV1 and WI-PV2 hunks; other sessions share the tree, containers and database |
+| Branch / tree | `main` (renamed from `phase2-hosted-ci` on 4 Nov 2026), pushed to `origin/main` |
 | Consolidation | done 20 Oct (D79): snapshot commit tagged `pre-plan-merge-20261020`, then the five retired documents removed (§14) |
 | Change of requirement | 20 Oct (D80): both providers supported, connected from the frontend, selected by users; Gemini is not turned off (§4.15) |
 | Session rules (D83, 20 Oct) | **Gemini runs on the free tier** (`gemini-3.5-flash-lite`, no billing): cost is ₹0, the O-24 cap is dormant, **rate limits and data use are the constraints** (§4.15.9, WI-PV7, O-25). **Unit of evidence = unique document** (§2.5, §3.2a, O-26). **No deploy before WI-PV5** (AC-INT1b). |
 | Post-demo changes (D103, 26 Oct) | owner decisions on the post-demo audit: digital invoices always rules + text layer; one Settings switch for scanned invoices (default rules); AI reading only for scanned invoices with the switch on AI; handwritten values count only after a person's click; one active provider; mapping and reconciliation make 0 AI calls; no duplicate ingestion. Plan in §15; batch PD-B1 (PD-0b-1 … PD-0b-4, PD-4a, PD-4b) first |
+
+**Current state (7 Nov 2026; replaces the paragraphs below where they differ).**
+- **Post-demo plan §15 is complete:** PD-B1 (PD-0b-1 … PD-0b-4, PD-4a, PD-4b), PD-B2 (PD-1a, PD-1d, PD-3a), PD-2a … PD-2h, PD-3b, PD-3c (D124), PD-4c, PD-4d and PD-5a/5b are live; PD-5c is measured (D112) and the scanned-invoice switch decision stays with the owner.
+- **Live since 3–4 Nov:**
+  - b16 (D123): item matching, split GST, line freight, OCR '@';
+  - b17 (D124/D125): lump-sum rule, unread header totals need review, totals from line taxes, derived grand total, spread freight, SERIAL_DIFF, suggested fallback link, failed-QA corrections not verified, export Not included / PO Balance / Payable incl. GST, OCR orientation warning, health page;
+  - b18 (D126): "Read again with rules", "Confirm GRN link", correction override, field-named errors;
+  - b18-1: the case panel opens (detail names `case_id`).
+- **Targets (§2.2): none met; no new measurement since D112** (10 scanned invoices; rules 94/119 field checks correct, AI as used 101/119; too few unique documents for any claim, §2.2).
+- **Outcome on the 10-invoice live test:** 1/10 Matched → 7/10 after b15–b18 and a person's steps; 1 correct review, 2 correct Unlinked (POs not uploaded).
+- **Hard zeros:**
+  - 0 in every bench and replay.
+  - **One live exception (4 Nov):** an invoice whose PO and GRN were read with no lines reached Matched with nothing compared (payable 0) — HZ-3 risk, fix open (b19).
+- **Found on a new supplier set (4 Nov):**
+  - a scanned PO's printed "Input CGST/SGST @ x%" table rows were not read as tax and its Total row was taken as taxable (rules), while the AI reading returned no totals;
+  - the same PO and GRN uploaded as PDF after the XML import became second documents (no cross-format duplicate check).
+- **Next (b19, engine bump):**
+  1. never Matched when no line was compared, and compare totals when the PO has no lines;
+  2. cross-format duplicate warning;
+  3. tax rows in the item table read as tax, Total row not taxable when tax rows exist, AI prompt requires totals;
+  4. single-line invoice/PO with equal qty, rate and amount aligned;
+  5. the same-row click reloads the case.
+- **Then:** a fresh offline bench on all truth documents with current code (rules only, 0 AI calls), before any accuracy claim. Still owed: KI-006, the step-10 record, and the owner's decision on 2-way invoice↔GRN matching.
 
 **Where we are.** The rules + OCR path, QR, page split, vendor hygiene, vision reader, consensus (D42), verify screen, identity and matching v2 are built (AC-0 … AC-9a, D32–D58). The provider layer, the Qwen reader, settings, shadow store and the evaluation harness are built **in the working tree only** (D62–D67; offline suites 1090 passed per D77, not re-run for this plan). Qwen3.5-9B on the company vLLM server has been benchmarked offline in six server reads (D68–D77). With prompt `vision.prompt.v4.qwen` and the D77 cross-page conflict rule it reads **275/313 headers (87.9%)** on the 39 dev PDFs, against **242/313 (77.3%)** for Tesseract + rules on the same documents (`ev2-e5-v4-ctl.json`, repeat 0 = the 16 Oct read, D74 answers rescored under D77). Lines are weaker: amount 90/123, quantity 79/114, rate 85/118, description 47/108 (40 wrong), HSN 46/75. **No accuracy target is met.** All hard-zero metrics are 0 in every stored report, and the simulated critical false-accept count is 0.
 
@@ -1583,7 +1606,7 @@ Decided by the owner on 26 Oct 2026 (**D103**), from the post-demo audit `work/p
 6. **PD-2e + PD-2f + PD-2h.**
 7. **PD-5** (5a, 5b, 5c).
 
-PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c with step 5). PD-3c (P1 lump-sum rule) is pending the owner's decision.
+PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c with step 5). PD-3c (P1 lump-sum rule) is done (D124).
 
 ### 15.2 Cards
 
@@ -1594,27 +1617,27 @@ PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c wit
 - **Description:** `rebuild_po_connection` raises for a withdrawn or non-current PO and `drain_dirty_scopes` rolls back its batch. Such a scope is processed without error, its obsolete ledger rows are handled the way the app shows withdrawn POs, the scope is marked processed, and one bad scope never rolls back the others. Old failed job rows are kept (history).
 - **Reason:** 1,105 failed `recompute_po` + 121 failed `drain_dirty_scopes` (F14).
 - **Files:** `backend/reconbench_app/ledger_service.py`, `backend/reconbench_app/jobs.py`.
-- **Acceptance:** unit test (withdrawn PO in a dirty scope → processed, nothing raises); on a fresh copy of live, a drain gives 0 new failed jobs, the 10 stuck scopes processed, active PO ledger rows identical before and after (diff 0). **Status:** pending (batch PD-B1).
+- **Acceptance:** unit test (withdrawn PO in a dirty scope → processed, nothing raises); on a fresh copy of live, a drain gives 0 new failed jobs, the 10 stuck scopes processed, active PO ledger rows identical before and after (diff 0). **Status:** done and live (PD-B1 deploy 1, commit a237742).
 
 #### PD-0b-2 — Trace `find_document` prefers the current document (batch PD-B1)
 - **Description:** order by current first (not withdrawn, with a current version), then the most recently updated. **Files:** `backend/reconbench_tools/trace_queries.py`.
-- **Acceptance:** unit test: a newer withdrawn copy and an older active one → the active one. **Status:** pending (batch PD-B1).
+- **Acceptance:** unit test: a newer withdrawn copy and an older active one → the active one. **Status:** done and live (PD-B1 deploy 1, commit a237742).
 
 #### PD-0b-3 — Task C: links appear fast (batch PD-B1)
 - **Description:** every upload, correction or link action queues ≈ 255–261 `recompute_po` jobs (≈ every PO); re-mapped links waited ≈ 4 min behind them (23 Oct). Scope the ledger recompute to the POs whose inputs changed (linked now and before the change, the vendor's candidate POs, POs whose GRN or link inputs changed), preferably identical by construction (skip a PO whose input fingerprint is unchanged). No queue-jumping (owner P4, 22 Oct). Stale-ledger guard: nothing may use a `po_line_ledger` row older than the latest change to its inputs; if that cannot be guaranteed the card is parked. A full-recompute command stays as the safety net.
 - **Files:** `backend/reconbench_app/ledger_service.py`, `backend/reconbench_app/jobs.py`, `backend/reconbench_app/mapping_service.py` (enqueue points).
-- **Acceptance:** identical-results replay on fresh copies (old vs new code; uploads, Use suggested, Confirm link, a moved link, a removed link, a GRN upload, a PO re-import, a document delete): links, ledger rows and reconciliation outcomes 0 differences; after each scoped run a full recompute diffs to 0; recompute jobs per event before vs after; time until links are visible after an upload and after a correction (≥ 5 each), target ≤ about 60 s. O-5 if core changes. **Status:** pending (batch PD-B1).
+- **Acceptance:** identical-results replay on fresh copies (old vs new code; uploads, Use suggested, Confirm link, a moved link, a removed link, a GRN upload, a PO re-import, a document delete): links, ledger rows and reconciliation outcomes 0 differences; after each scoped run a full recompute diffs to 0; recompute jobs per event before vs after; time until links are visible after an upload and after a correction (≥ 5 each), target ≤ about 60 s. O-5 if core changes. **Status:** done and live (PD-B1 deploy 1, scoped ledger drain, commit a237742).
 
 #### PD-0b-4 — No duplicate ingestion (D103 decision 9; extends AC-8b; batch PD-B1)
 - **Description:** (1) **exact file:** a hash of the bytes is compared with active (not withdrawn) uploads in the workspace before parsing; a match makes no document, no version and no job, and the upload result says "Already uploaded" with a link to the original. (2) **PO/GRN:** identity = document type + canonical number; unchanged content → skipped (no new version, no ledger job); changed → a new version of the existing document (amendment); the import result counts per voucher new / unchanged / amended. (3) **Invoices:** identity = resolved vendor + canonical invoice number + financial year of the invoice date; an active match is never a second active document and is never mapped or reconciled; the person sees "Duplicate of INV …" with **Discard** (default) or **Replace with this file** (a new version, audited). (4) **Uncertain matches** (vendor not resolved, number read at low confidence, or the AC-8b re-scan signals) are held as "Possible duplicate of …", not mapped or reconciled until a person chooses Discard or Keep as new (audited). (5) Within one upload (a ZIP or batch with the same file twice, one PDF holding the same invoice twice) → one document. (6) A database guard against two simultaneous uploads of the same file (additive migration only). Existing data is not changed; the count of existing active documents that would be duplicates under the rule is reported for the owner. Withdrawn documents never count; the same number from a different vendor is not a duplicate; nothing is dropped silently (reason + link to the original + audit row).
 - **Reuse:** the existing file-hash checks, canonical numbers, version-on-re-import and the AC-8b guard; no new fuzzy matching.
 - **Files:** `backend/reconbench_app/ingestion.py`, `backend/reconbench_app/api/ingestion.py`, `backend/reconbench_app/db/metadata.py` + migration, the upload screens in `web/src`.
-- **Acceptance:** unit and integration tests for every case (plus: a withdrawn document re-uploaded → ingested; the same number from another vendor → ingested; an amended PO → a new version); re-upload of PO.xml and GRN.xml → 0 new documents, 0 new versions, no ledger fan-out; re-upload of a rehearsal invoice → "Already uploaded"; the re-scans 1–7 after their originals (copies only) → each held or blocked, count reported (bench 5/7); **0 false duplicates** among distinct real documents. O-5 if core identity code changes. **Status:** pending (batch PD-B1).
+- **Acceptance:** unit and integration tests for every case (plus: a withdrawn document re-uploaded → ingested; the same number from another vendor → ingested; an amended PO → a new version); re-upload of PO.xml and GRN.xml → 0 new documents, 0 new versions, no ledger fan-out; re-upload of a rehearsal invoice → "Already uploaded"; the re-scans 1–7 after their originals (copies only) → each held or blocked, count reported (bench 5/7); **0 false duplicates** among distinct real documents. O-5 if core identity code changes. **Status:** done and live (PD-B1 deploy 2, migration 0031, commit 7972a45); does not catch the same document arriving in another format (PDF after XML): open, b19.
 
 #### PD-1a — One active provider for every AI call (D103 decision 6; replaces Task B)
 - **Description:** one workspace setting for the active provider (Gemini, vLLM or none); `SettingsSnapshot.target()` returns it for **every** hook (today text hooks are hard-wired to Gemini, `ai/runtime_checks.py`); remove `gemini_required` and the Gemini-only `provider` literal; refuse `reader_strategy = shadow`; ignore `shadow_provider`, `allow_provider_fallback`, `batch.provider_override` (F6, F13; columns kept, unused); Gemini hourly health only while Gemini is active (K9); switching is an `ai.manage` action, audited, needs fresh consent and never alters existing readings. A failure returns a stated error code and never re-routes.
 - **Files:** `ai/runtime_checks.py`, `ai/settings_service.py`, `ai/consent.py`, `ai/enqueue.py`, `ai/worker/sweeps.py`, `api/ai.py`; one additive migration if a new column is needed.
-- **Tests:** unit on `target()` for every hook × active provider; scenario "inactive provider 0 requests" with the stub transport; scenario "switch provider → existing readings unchanged". **Status:** pending (step 2).
+- **Tests:** unit on `target()` for every hook × active provider; scenario "inactive provider 0 requests" with the stub transport; scenario "switch provider → existing readings unchanged". **Status:** done and live (PD-B2, commit 6a1a4a7).
 
 #### PD-1b — vLLM capability checks
 - **Description:** on Connect/Test: `GET /models` + a synthetic structured-output probe + a synthetic image probe; store `supports_vision`, `supports_json_schema`, `context_window` per card; AI reading can be switched on only when the active provider supports vision and JSON schema. Probes use synthetic fixtures only; one request each, logged.
@@ -1625,17 +1648,17 @@ PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c wit
 - **Files:** `web/src/components/AiAssistCard.tsx`, `web/src/components/AiProvidersPanel.tsx`, `web/src/pages/HomePage.tsx`, `web/src/pages/SettingsPage.tsx`, `web/src/api/ai.ts`. **Tests:** vitest: same view model on both pages; key field write-only; non-admin read-only. **Status:** done (D106).
 
 #### PD-1d — Provider safety suite (folds WI-PV8 and part of WI-G3)
-- **Description:** scenario tests: gates disabled ⇒ 0 requests; a non-allowlisted URL is never called; the secret never appears in responses, logs, exports or audit; non-admin refused; disconnect mid-run safe; no cross-provider fallback on 401/429/5xx/timeout; `web/src` holds no model URL. **Files:** `backend/tests/scenarios/test_hard_zero_guards.py`, new `backend/tests/scenarios/test_provider_isolation.py`. **Status:** pending (step 2).
+- **Description:** scenario tests: gates disabled ⇒ 0 requests; a non-allowlisted URL is never called; the secret never appears in responses, logs, exports or audit; non-admin refused; disconnect mid-run safe; no cross-provider fallback on 401/429/5xx/timeout; `web/src` holds no model URL. **Files:** `backend/tests/scenarios/test_hard_zero_guards.py`, new `backend/tests/scenarios/test_provider_isolation.py`. **Status:** done and live (PD-B2, commit 6a1a4a7).
 
 #### PD-3a — H2, H3, H4 off (D103 decision 7)
 - **Description:** remove H2–H4 from `HOOKS_BY_MODE` (`ai/consent.py`); the enqueue calls in `mapping_service.py`, `reconciliation_service.py` and `vendor_resolution.py` stay inert; code kept. Consent text updated (fingerprint changes ⇒ re-consent).
-- **Tests:** integration "mapping pass + reconciliation run with AI configured and consent current ⇒ `ai_request` count unchanged"; unit on `hooks_for_mode`. **Status:** pending (step 2).
+- **Tests:** integration "mapping pass + reconciliation run with AI configured and consent current ⇒ `ai_request` count unchanged"; unit on `hooks_for_mode`. **Status:** done and live (PD-B2, commit 6a1a4a7; tests/integration/test_pd3a_no_ai_calls.py).
 
 #### PD-3b — Determinism properties per method
 - **Description:** everything read by rules keeps SCN-20 / property #8. AI-read scanned invoices get a new property: with a stub reader returning arbitrary valid, invalid or hostile output, **no case is Matched and no link is auto without a person's click**. **Tests:** hypothesis test in `backend/tests/property/`. **Deps:** PD-2a, PD-2b, PD-2e. **Status:** done (D109; live 30 Oct 2026, D110): `tests/property/test_pd3b_ai_reading.py` (500 examples, zero confidence gate).
 
 #### PD-3c — P1 lump-sum line rule
-- **Description:** amount-based payable when the invoice line and the PO line both have no quantity; engine version and rules hash bump; no tolerance loosened. **Status:** pending the owner's decision.
+- **Description:** amount-based payable when the invoice line and the PO line both have no quantity; engine version and rules hash bump; no tolerance loosened. **Status:** done and live (Sir approved the amount rule; `s5.lump_sum`, engine 0.1.17, D124/D125). A line with no quantity or rate on both sides is compared by amount within the unit-rate tolerance; with no PO amount or an itemised PO line it needs review.
 
 #### PD-2a — AI origin and provenance (fixes F1; folds MG-1) — blocks any AI value becoming current
 - **Description:** add `FieldOrigin.AI`; `origin_for` maps `ai_first`/`ai_fallback` to it (today → `ocr`); the reference system check keeps accepting only `ocr`/`erp_import`, so an AI value is never system-checked; per-field provenance (provider, model, prompt, `ai_request_id`, page, box).
@@ -1671,11 +1694,11 @@ PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c wit
 
 #### PD-4a — Reconciliation screen, like for like (batch PD-B1)
 - **Description:** table: **Invoice taxable | Expected taxable | Variance** (taxable basis), with the grand total in its own labelled column (K15, F3, Q10). Case panel "Why this status": per check the invoice value (actual), the reference value (expected), the difference (variance and %), the rule or tolerance, the result and a one-line plain reason (reason-code catalogue or a plain sentence per code). The data is already stored (F4). UI only: `RULES_HASH` and `ENGINE_VERSION` unchanged.
-- **Files:** `web/src/pages/ReconciliationPage.tsx`, a reason-text map in `web/src`. **Acceptance:** vitest with fixtures: invoice − reference = the difference shown; statuses equal the backend `effective_status`; every reason code has a text. **Status:** pending (batch PD-B1).
+- **Files:** `web/src/pages/ReconciliationPage.tsx`, a reason-text map in `web/src`. **Acceptance:** vitest with fixtures: invoice − reference = the difference shown; statuses equal the backend `effective_status`; every reason code has a text. **Status:** done and live (PD-B1 deploy 2, commit 7972a45).
 
 #### PD-4b — Link / Unlink clarity (D103 Q12; batch PD-B1)
 - **Description:** plain labels ("Confirm link to PO …", "Remove this link"); Unlink asks for confirmation, then offers a **timed Undo**; a removed line shows "Removed by <person> · **Link again**" (permanent), which opens the line's candidates with the previous PO line preselected and creates a confirmed link by that person; each row shows its saved state ("Saved · time"); every action audited; the 409/422 duplicate and stale guards stay. Backend: one new `edit_link` action (restore / link again).
-- **Files:** `web/src/pages/MappingPage.tsx`, `backend/reconbench_app/mapping_service.py`, `backend/reconbench_app/api/mapping.py`. **Acceptance:** unlink → undo restores the same pairing; link again on a rejected line → a confirmed link (audited); a duplicate attempt is refused; after a mapping re-run and a reload the state equals the screen; web tests. **Status:** pending (batch PD-B1).
+- **Files:** `web/src/pages/MappingPage.tsx`, `backend/reconbench_app/mapping_service.py`, `backend/reconbench_app/api/mapping.py`. **Acceptance:** unlink → undo restores the same pairing; link again on a rejected line → a confirmed link (audited); a duplicate attempt is refused; after a mapping re-run and a reload the state equals the screen; web tests. **Status:** done and live (PD-B1 deploy 2, commit 7972a45).
 
 #### PD-4c — Method and provenance on screens and exports
 - **Description:** method chip (rules / AI reading <provider>) and per-field origin on the document page, review and Excel export (Q13 accepted). **Deps:** PD-2a, PD-2c. **Tests:** export parity test with the new column (MT-12). **Status:** done (D107, D109, D113; deployed in D114): method chip "Read by rules / Read by AI · <provider>" on the document page, "Reading Method" export column, and Field Origin sheet in export.
@@ -1699,7 +1722,7 @@ PD-3b and PD-4c ride with the steps they depend on (PD-3b with step 6; PD-4c wit
 | Task A (22 Oct) | D103 decision 1 + PD-2d |
 | Task B (22 Oct) | D103 decision 6 + PD-1a |
 | Task C (22 Oct) | "links appear fast" = PD-0b-3 |
-| P1 lump-sum | PD-3c (pending decision) |
+| P1 lump-sum | PD-3c (done, D124) |
 | P2 review verifies displayed fields | PD-2b + PD-4d |
 | P3 consensus TypeError | PD-2e |
 | P4 ingest priority | no queue-jumping; the cause is fixed by PD-0b-3 |
