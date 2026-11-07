@@ -617,18 +617,26 @@ def _summary_candidates(
                 )
                 if below is not None:
                     found[name].append((below.value, below))
+    table_tax_seen = False
     for row in tables.summary_rows:
         if row.amount is None:
             continue
         upper = norm_spaces(row.text)
-        if re.search(r"\bCGST\b", upper):
-            found["cgst"].append((row.amount.value, None))
-        elif re.search(r"\b(SGST|UTGST)\b", upper):
-            found["sgst"].append((row.amount.value, None))
-        elif re.search(r"\bIGST\b", upper):
-            found["igst"].append((row.amount.value, None))
-        else:
+        if row.kind == "subtotal":
             found["taxable"].append((row.amount.value, None))
+        elif re.search(r"\b(CGST|CENTRAL TAX)\b", upper):
+            found["cgst"].append((row.amount.value, None))
+            table_tax_seen = True
+        elif re.search(r"\b(SGST|UTGST|STATE TAX|UT TAX)\b", upper):
+            found["sgst"].append((row.amount.value, None))
+            table_tax_seen = True
+        elif re.search(r"\b(IGST|INTEGRATED TAX)\b", upper):
+            found["igst"].append((row.amount.value, None))
+            table_tax_seen = True
+        else:
+            # A "Total" row below in-table tax rows already includes the tax: grand only.
+            if not table_tax_seen:
+                found["taxable"].append((row.amount.value, None))
             found["grand"].append((row.amount.value, None))
     return found
 
