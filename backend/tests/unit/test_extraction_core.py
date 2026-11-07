@@ -7,11 +7,18 @@ classification and the end-to-end document assembly.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from reconbench_core.extraction.extract import PageKind, classify_page, extract_document
+from reconbench_core.extraction.extract import (
+    PageKind,
+    accept_po,
+    classify_page,
+    extract_document,
+    po_ref_problem,
+)
 from reconbench_core.extraction.layout import (
     DocumentLayout,
     PageLayout,
@@ -351,3 +358,111 @@ def test_eway_bill_document_number_confirms_the_invoice_number() -> None:
     assert extraction is not None
     assert extraction.checks["doc_no"].status == Status.CONFIRMED
     assert extraction.page_kinds[2] == PageKind.EWAY_BILL
+
+
+# --- header references and supplier name ------------------------------------------------------
+
+
+def _variant(*, drop_name: bool = False, extra: Sequence[list[Word]] = ()) -> DocumentLayout:
+    page = _invoice().pages[0]
+    words = [w for w in page.words if not (drop_name and w.y0 == 200 and w.x0 < 1400)]
+    for row in extra:
+        words.extend(row)
+    return DocumentLayout((PageLayout(1, page.width, page.height, tuple(words), page.source),), 1)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "PO/26-27/08-127",
+        "4500012345",
+        "PO-2026-001",
+        "26-27/08-127",
+        "SYN/PO/0042",
+        "PO2026-27/01895",
+    ],
+)
+def test_real_po_formats_are_accepted(value: str) -> None:
+    assert po_ref_problem(value) is None
+    assert accept_po(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "MAIL-14-AUG-26",
+        "EMAIL-14-AUG-26",
+        "Verbal 14/08/2026",
+        "VERBAL-14.08.26",
+        "PHONE-14-08-26",
+        "Telephonic 14-AUG-26",
+        "WhatsApp 14/08/26",
+        "14-AUG-26",
+        "14/08/2026",
+        "As per mail",
+        "Verbal",
+        "NA",
+        "Not Applicable",
+    ],
+)
+def test_dates_and_channel_words_are_not_po_numbers(value: str) -> None:
+    assert po_ref_problem(value) is not None
+    assert accept_po(value) is None
+
+
+@pytest.mark.parametrize(
+    "label", ["PO ref:", "PO Ref :", "P.O. Ref:", "PO Reference:", "Purchase Order Ref:"]
+)
+def test_po_ref_labels_are_read(label: str) -> None:
+    layout = _variant(extra=[_row(250, (100, f"{label} PO/26-27/08-127"))])
+    extraction = extract_document(layout, doc_type=DocType.INVOICE)
+    assert extraction is not None
+    assert extraction.document.header.po_refs.value == ("PO/26-27/08-127",)
+
+
+def test_mail_order_reference_is_kept_as_text_not_read_as_a_po() -> None:
+    layout = _variant(extra=[_row(250, (100, "Cust PO : MAIL-14-AUG-26"))])
+    extraction = extract_document(layout, doc_type=DocType.INVOICE)
+    assert extraction is not None
+    header = extraction.document.header
+    assert header.po_refs is None or not header.po_refs.value
+    assert header.extras["po_ref_text"] == "MAIL-14-AUG-26"
+
+
+def test_supplier_name_is_the_line_above_its_gstin_not_the_footer() -> None:
+    footer = _row(
+        3000, (100, "For Synthetic Traders Reg number: UDYAM-XX-00-0000000 Reciever's Sign")
+    )
+    extraction = extract_document(_variant(extra=[footer]), doc_type=DocType.INVOICE)
+    assert extraction is not None
+    assert extraction.document.header.vendor_name.value == "Synthetic Traders Pvt Ltd"
+
+
+def test_supplier_name_is_empty_rather_than_footer_text() -> None:
+    footer = _row(
+        3000, (100, "For Synthetic Traders Reg number: UDYAM-XX-00-0000000 Reciever's Sign")
+    )
+    extraction = extract_document(
+        _variant(drop_name=True, extra=[footer]), doc_type=DocType.INVOICE
+    )
+    assert extraction is not None
+    assert extraction.document.header.vendor_name is None
+
+
+def test_signature_line_is_a_fallback_for_the_supplier_name() -> None:
+    footer = _row(3000, (100, "For Synthetic Traders Pvt Ltd"))
+    extraction = extract_document(
+        _variant(drop_name=True, extra=[footer]), doc_type=DocType.INVOICE
+    )
+    assert extraction is not None
+    assert extraction.document.header.vendor_name.value == "Synthetic Traders Pvt Ltd"
+
+
+def test_buyer_block_is_never_the_supplier_name() -> None:
+    buyer = _row(420, (100, "Benchmark Computer Solutions Ltd"))
+    extraction = extract_document(
+        _variant(drop_name=True, extra=[buyer]),
+        doc_type=DocType.INVOICE,
+    )
+    assert extraction is not None
+    assert extraction.document.header.vendor_name is None
