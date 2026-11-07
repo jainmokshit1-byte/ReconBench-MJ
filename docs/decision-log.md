@@ -2746,3 +2746,36 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - `/readyz` 200; 0.1.18 in api, worker and ai-worker; 0 log errors; counters unchanged.
 - **Rollback:** re-tag `:pre-b19` → `:latest` and `docker compose up -d api worker ai-worker`. No migration.
 - **Open:** existing duplicate copies already in the workspace are not held retroactively (only new uploads). A name-only scan against a GSTIN-bearing copy is not caught.
+
+## D128 - b20 live: wide GST tables, PO ref label, non-PO references, supplier name, glued units (7 Nov 2026)
+- **What:** engine 0.1.19 (rules hash `0db0d195…`), Alembic 0037 unchanged. Tag `live-20261107-b20`. One lead plus two Sonnet sub-agents. Driven by four real digital invoices uploaded on 7 Nov, checked read-only against their PDFs with the owner's permission.
+- **Changes:**
+  - **Wide GST tables (lead):** a stacked CGST/SGST/IGST heading shifted the column bands, so no amount column read anything and the invoice got 0 lines. `table._arithmetic_columns` now reads an item row from its own arithmetic: quantity × unit price = amount exactly; tax amounts are amount × the preceding rate %; the last number is the total. A row is never an item without exact arithmetic. A "Rounding account" row is the round-off (summary kind `round_off`), not an item. Taxable labels gained "Total Amount Before Tax".
+  - **Header (agent):**
+    - "PO ref" label variants are read.
+    - A reference value that is a date or a channel word (MAIL/EMAIL/VERBAL/PHONE/WHATSAPP + date, "As per mail", NA) is not a PO number. It is kept in `extras.po_ref_text`, so a person still sees it, and no longer blocks the fallback link.
+    - The supplier name comes from the top block above the supplier's own GSTIN; a "For X" signature is only the fallback. Lines with Reg number, UDYAM, Sign/Signatory or bank words are never a name.
+  - **Glued units (agent):** a known unit glued to a number or N×N dimension splits ("85x300mtr" → "85x300 MTR") in item normalisation, spec tokens and link part identity. Model codes (CE278A, W2310A, TN2570XL, RTX4070) stay whole; 16GB vs 8GB still conflicts.
+- **Real-PDF check (4 files, before → after):**
+  - **BD-style invoice:** lines 0 → 1; taxable/CGST/SGST empty → read; round-off −0.18; the e-mail "Cust PO" is no longer a PO number.
+  - **Digicom-style invoice:** PO ref empty → read; supplier name footer text → correct.
+  - **Two Dev Info invoices:** supplier name empty → correct.
+  - Every total and line otherwise unchanged.
+  - "CE278A" moving to the item code was correct already.
+- **Verified:**
+  - offline suite 1741 passed;
+  - integration 79 passed;
+  - mypy --strict, lint-imports, purity, rules hash and engine version pass;
+  - ruff shows no new findings;
+  - no API change.
+- **Replay on a fresh copy of live (all invoices, re-mapped):**
+  - one invoice now gets 3/3 line links (was 2/3) and leaves NO_PO_LINK/TOTAL_MISMATCH;
+  - every previously reconciled invoice is unchanged, with 0 new Matched;
+  - all 8 new link versions are suggested.
+  - Extraction changes reach stored documents only after "Read again with rules".
+- **Deploy:**
+  - backup `live-db-20261107-b20.dump` (7,997,679 bytes), restored with 59 tables identical;
+  - `:pre-b20` rollback tags;
+  - build took 8 s with the package layer cached (D127 build fix confirmed);
+  - `/readyz` 200; 0.1.19 in api, worker and ai-worker; 0 log errors; counters unchanged.
+- **Rollback:** re-tag `:pre-b20` → `:latest` and `docker compose up -d api worker ai-worker`. No migration.
