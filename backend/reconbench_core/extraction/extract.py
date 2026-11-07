@@ -199,14 +199,24 @@ _PO_LABELS = {
         "BUYER S ORDER NO",
         "PO NO",
         "PO NUMBER",
+        "PO REF NO",
+        "PO REFERENCE NO",
+        "PO REF",
+        "PO REFERENCE",
         "PURCHASE ORDER NO",
+        "PURCHASE ORDER REF",
+        "PURCHASE ORDER REFERENCE",
         "CUST ORDER NO",
     ),
     # A Tally receipt note prints the purchase order as "Reference No. & Date".
     DocType.GRN: (
         "PO NO",
         "PO NUMBER",
+        "PO REF NO",
+        "PO REF",
+        "PO REFERENCE",
         "PURCHASE ORDER NO",
+        "PURCHASE ORDER REF",
         "AGAINST PO",
         "REFERENCE NO",
         "ORDER NO",
@@ -276,22 +286,94 @@ def accept_money(text: str, *, allow_repaired: bool = False) -> Decimal | None:
     return reading.value
 
 
+# How a buyer says "ordered, no PO number": by mail, phone or word of mouth.
+_PO_CHANNEL_WORDS = frozenset(
+    {
+        "MAIL",
+        "EMAIL",
+        "EMAILED",
+        "MAILED",
+        "VERBAL",
+        "VERBALLY",
+        "ORAL",
+        "PHONE",
+        "PHONIC",
+        "TELEPHONIC",
+        "TELEPHONE",
+        "TELEPHONICALLY",
+        "WHATSAPP",
+        "SMS",
+        "CALL",
+        "NA",
+        "NIL",
+        "NONE",
+        "AS",
+        "PER",
+        "ON",
+        "BY",
+        "DATE",
+        "DATED",
+        "DT",
+    }
+)
+_PO_MONTH_WORDS = frozenset(
+    {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "SEPT", "OCT", "NOV", "DEC"}
+)
+
+
+def po_ref_problem(text: str) -> str | None:
+    """Why a printed text cannot be a PO number, or None when it looks like one.
+
+    A PO number is a document number. A date ("14/08/2026"), a channel with a date
+    ("MAIL-14-AUG-26", "Verbal 14.08.26") or a plain word ("As per mail", "NA") is
+    how a buyer says there is no PO number. Reading it as one would block every
+    guessed link, because a read PO number that is not in the pool is never guessed
+    away.
+    """
+
+    value = text.strip(" :.-|#;,_")
+    if len(value) < 3 or not any(char.isdigit() for char in value):
+        return "no_number"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.\-]*", value):
+        return "not_a_number"
+    dates = find_dates(value)
+    if dates and len(dates[0].raw) >= len(value) - 1:
+        return "date"
+    words = [word.upper() for word in re.findall(r"[A-Za-z]+", value)]
+    digit_groups = re.findall(r"\d+", value)
+    # Words and a short number group that can only be a date: "MAIL-14-AUG-26", "AUG-26".
+    date_like = len(digit_groups) <= 3 and all(len(group) <= 4 for group in digit_groups)
+    if words and date_like and all(w in _PO_CHANNEL_WORDS or w in _PO_MONTH_WORDS for w in words):
+        return "channel" if any(w in _PO_CHANNEL_WORDS for w in words) else "date"
+    # A channel word, then a date written with digits only: "VERBAL 14/08/2026".
+    parts = [part for part in re.split(r"[-/_.\s]+", value) if part]
+    if parts and parts[0].upper() in _PO_CHANNEL_WORDS:
+        rest = "-".join(parts[1:])
+        rest_dates = find_dates(rest)
+        if rest_dates and len(rest_dates[0].raw) >= len(rest) - 1:
+            return "channel"
+    return None
+
+
 def accept_po(text: str) -> str | None:
     """A PO reference shaped like a document number (not an address number or a date)."""
 
     value = text.strip(" :.-|#;,_")
-    if len(value) < 3 or not any(char.isdigit() for char in value) or value.upper() == "MAIL":
-        return None
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.\-]*", value):
+    if po_ref_problem(value) is not None:
         return None
     # A bare short number ("501") is a flat, plot or row number, not a PO.
     if value.isdigit() and len(value) < 5:
         return None
     if _MARKETPLACE_ORDER.fullmatch(value):
         return None
-    if find_dates(value) and len(find_dates(value)[0].raw) >= len(value) - 1:
-        return None
     return value
+
+
+def _not_a_po_text(text: str) -> str | None:
+    """A printed order reference that is a channel or date, kept visible but never linked."""
+
+    value = text.strip(" :.-|#;,_")
+    return value if po_ref_problem(value) in {"channel", "date"} else None
 
 
 @dataclass
@@ -713,9 +795,18 @@ def _evidence(candidate: Candidate | None) -> FieldEvidence | None:
     )
 
 
+# Footer, signature and bank text is never the supplier's name.
+_NOT_A_NAME = re.compile(
+    r"\b(REG NUMBER|REG NO|UDYAM|SIGN|SIGNATORY|SIGNATURE|RECEIVER|RECIEVER|AUTHORI[SZ]ED|"
+    r"BANK|IFSC|A C NO|ACCOUNT|BRANCH|TAX INVOICE|ORIGINAL|DUPLICATE|TRIPLICATE|"
+    r"FOR RECIPIENT|DECLARATION)\b"
+)
+
+
 def _acceptable_name(name: str, buyers: Sequence[BuyerEntityHint]) -> bool:
     return (
-        len(name.split()) >= 2
+        not _NOT_A_NAME.search(norm_spaces(name))
+        and len(name.split()) >= 2
         and sum(char.isalpha() for char in name) >= 4
         and name_problem(name) is None
         and not is_buyer_name(name, buyers)
@@ -733,6 +824,41 @@ def _signatory_name(ctx: _Context, buyers: Sequence[BuyerEntityHint]) -> str | N
                 name = match.group(1).strip(" :.")
                 if len(name.split()) >= 2 and _acceptable_name(name, buyers):
                     return name
+    return None
+
+
+def _top_block_name(
+    ctx: _Context, buyers: Sequence[BuyerEntityHint], gstin: Candidate | None
+) -> str | None:
+    """The supplier's name: the first line above its own GSTIN, in the same column.
+
+    An invoice opens with the seller's name above the address and the seller's GSTIN.
+    Only lines left-aligned with the GSTIN line, in the top part of the page and above
+    the first address line (one with a number) are read, so a title or the buyer's
+    block is never taken.
+    """
+
+    if gstin is None or not gstin.words:
+        return None
+    page = next((p for p in ctx.pages if p.number == gstin.page), None)
+    if page is None:
+        return None
+    rows = ctx.rows[page.number]
+    anchor_row = next((row for row in rows if gstin.words[0] in row.words), None)
+    if anchor_row is None:
+        return None
+    height = ctx.height
+    left = min(word.x0 for word in anchor_row.words)
+    for row in rows:
+        if row.cy >= anchor_row.cy or row.cy > page.height * 0.4:
+            break
+        if not any(abs(word.x0 - left) <= 2 * height for word in row.words):
+            continue
+        name = _column_text([w for w in row.words if w.x0 >= left - 2 * height], height)
+        if _acceptable_name(name, buyers):
+            return name
+        if any(char.isdigit() for char in name):
+            return None
     return None
 
 
@@ -914,7 +1040,15 @@ def extract_document(
         name = _supplier_block_name(ctx, buyer_entities)
         withhold_name = name is None and _signatory_name(ctx, buyer_entities) is not None
     else:
-        name = _signatory_name(ctx, buyer_entities) or _supplier_block_name(ctx, buyer_entities)
+        name = (
+            _supplier_block_name(ctx, buyer_entities)
+            or (
+                _top_block_name(ctx, buyer_entities, None if vendor is None else vendor[1])
+                if doc_type is DocType.INVOICE
+                else None
+            )
+            or _signatory_name(ctx, buyer_entities)
+        )
         withhold_name = False
     if name:
         header_raw["vendor_name"] = name
@@ -940,6 +1074,11 @@ def extract_document(
         else:
             checks["po_refs"] = FieldCheck(Status.CLEAR if _clear(po) else Status.UNVERIFIED)
         evidence["po_refs"] = _evidence(po)
+    po_ref_text: str | None = None
+    if po is None and po_labels:
+        # "Cust PO : MAIL-14-AUG-26": kept for a person to see, never read as a PO number.
+        said = _first(ctx, po_labels, _not_a_po_text)
+        po_ref_text = None if said is None else str(said.value)
     marketplace_orders = list(
         dict.fromkeys(
             match.group(0)
@@ -1050,6 +1189,7 @@ def extract_document(
             "extraction": "layout",
             "source": source.value,
             **({"marketplace_order_no": marketplace_orders} if marketplace_orders else {}),
+            **({"po_ref_text": po_ref_text} if po_ref_text else {}),
         },
         line_extras=line_extras,
         locator="layout",
