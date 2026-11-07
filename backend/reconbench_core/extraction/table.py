@@ -699,10 +699,17 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                 result.summary_rows.append(SummaryRow(page.number, text, amount, tuple(row.words)))
                 break
             # "Input IGST @ 18%  18 %  800.70": the rate column holds the tax percent.
-            tax_label = _TAX_LABEL.match(_drop_leading_noise(left_text)) is not None or (
-                _TAX_LABEL.match(_drop_leading_noise(norm_spaces(description))) is not None
+            # A right-aligned label ("Input CGST @ 9%") can spill into the numeric columns, so the
+            # whole row is checked too; a "9%" read in the quantity column is the tax rate.
+            tax_label = (
+                _TAX_LABEL.match(_drop_leading_noise(left_text)) is not None
+                or _TAX_LABEL.match(_drop_leading_noise(norm_spaces(description))) is not None
+                or _TAX_LABEL.match(_drop_leading_noise(upper)) is not None
             )
-            if amount is not None and not has_qty and tax_label:
+            real_qty = any(
+                read_number(w.text) and "%" not in w.text for w in by_col.get(Col.QTY, [])
+            )
+            if amount is not None and not real_qty and tax_label:
                 result.summary_rows.append(SummaryRow(page.number, text, amount, tuple(row.words)))
                 open_description = False
                 continue

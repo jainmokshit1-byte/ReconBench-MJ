@@ -163,3 +163,34 @@ def test_item_mentioning_tax_with_quantity_stays_an_item() -> None:
         _row(1120, (250, "Total"), (1200, "2 NOS"), (2100, "1,000.00")),
     ]
     assert len(extract_tables([_page(1, rows)]).items) == 1
+
+
+def test_a_right_aligned_tax_label_spilling_into_the_quantity_column_is_still_tax() -> None:
+    # Seen on a real Tally scan: "Input CGST @ 9%" ends under Quantity and the "9" of
+    # "9 %" sits in the rate column, so only "Input" is in the description column.
+    def spilled(y: int, tax: str) -> list[Word]:
+        return _row(
+            y,
+            (900, "Input"),
+            (1100, f"{tax} @"),
+            (1260, "9%"),
+            (1880, "9)"),
+            (1950, "%"),
+            (2100, "2,565.00"),
+        )
+
+    layout = _layout(
+        [
+            [
+                *_head_rows(),
+                _heading(),
+                _item(),
+                spilled(940, "CGST"),
+                spilled(1020, "SGST"),
+                _total(),
+            ]
+        ]
+    )
+
+    assert len(extract_tables(layout.pages).items) == 1
+    _check(layout, cgst="2565.00", sgst="2565.00")
