@@ -593,6 +593,62 @@ def _hsn_cell(words: Sequence[Word]) -> Reading[str] | None:
     return None
 
 
+_ROUNDING = re.compile(r"\bROUND(?:ING|ED)?\s*(?:OFF|ACCOUNT|A/C)?\b")
+_CENT = Decimal("0.01")
+
+
+def _arithmetic_columns(by_col: dict[Col, list[Word]]) -> dict[Col, list[Word]] | None:
+    """Columns of an item row whose amount column read nothing, from its own arithmetic.
+
+    Stacked GST headings (CGST / SGST / IGST, each with Rate % and Amount) can shift the
+    column bands so the amount lands elsewhere. The row is still an item when its numbers
+    hold quantity x unit price = amount exactly; tax amounts are the numbers that equal
+    amount x a preceding rate % / 100, and the last number is the line total.
+    """
+
+    quantities = [w for w in by_col.get(Col.QTY, []) if read_number(w.text) and "%" not in w.text]
+    if len(quantities) != 1:
+        return None
+    quantity_reading = read_number(quantities[0].text)
+    if quantity_reading is None or quantity_reading.value <= 0:
+        return None
+    quantity = quantity_reading.value
+    numbers = sorted(
+        (
+            w
+            for col, words in by_col.items()
+            if col in NUMERIC and col is not Col.QTY
+            for w in words
+            if read_number(w.text) and "%" not in w.text
+        ),
+        key=lambda word: word.x0,
+    )
+    values = [r.value for w in numbers if (r := read_number(w.text)) is not None]
+    for i, rate in enumerate(values):
+        for j in range(i + 1, len(values)):
+            amount = values[j]
+            if amount == 0 or (quantity * rate).quantize(_CENT) != amount.quantize(_CENT):
+                continue
+            columns: dict[Col, list[Word]] = {
+                Col.QTY: [quantities[0]],
+                Col.RATE: [numbers[i]],
+                Col.AMOUNT: [numbers[j]],
+            }
+            taxes = [
+                numbers[k]
+                for k in range(j + 2, len(values))
+                if values[k] != 0
+                and Decimal("0") < values[k - 1] <= 28
+                and (amount * values[k - 1] / 100).quantize(_CENT) == values[k].quantize(_CENT)
+            ]
+            if taxes:
+                columns[Col.TAX] = taxes
+            if len(numbers) > j + 1:
+                columns[Col.TOTAL_INCL] = [numbers[-1]]
+            return columns
+    return None
+
+
 def _tax_label_follows(rows: Sequence[TextLine], index: int, heading: Heading, height: int) -> bool:
     """True when the next text row of the body starts with a tax label (CGST/SGST/IGST ...)."""
     for row in rows[index + 1 : index + 3]:
@@ -733,6 +789,18 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                 # A bare subtotal directly above the tax rows is the taxable value.
                 result.summary_rows.append(
                     SummaryRow(page.number, text, amount, tuple(row.words), "subtotal")
+                )
+                open_description = False
+                continue
+            if amount is None and has_text and heading.has(Col.QTY):
+                arithmetic = _arithmetic_columns(by_col)
+                if arithmetic is not None:
+                    by_col = {**by_col, **arithmetic}
+                    amount = read_number(arithmetic[Col.AMOUNT][0].text)
+            if amount is not None and _ROUNDING.search(norm_spaces(description)):
+                # "Rounding account -0.18" is the invoice's round-off, not an item.
+                result.summary_rows.append(
+                    SummaryRow(page.number, text, amount, tuple(row.words), "round_off")
                 )
                 open_description = False
                 continue

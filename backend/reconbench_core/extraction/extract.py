@@ -589,6 +589,8 @@ def _summary_candidates(
             "TOTAL TAXABLE VALUE",
             "TOTEL",
             "BASIC",
+            "TOTAL AMOUNT BEFORE TAX",
+            "AMOUNT BEFORE TAX",
         ),
         "cgst": ("CGST", "TOTAL CGST", "CGST OUTPUT", "CENTRAL TAX"),
         "sgst": ("SGST", "TOTAL SGST", "SGST OUTPUT", "STATE TAX", "UTGST"),
@@ -624,6 +626,8 @@ def _summary_candidates(
         upper = norm_spaces(row.text)
         if row.kind == "subtotal":
             found["taxable"].append((row.amount.value, None))
+        elif row.kind == "round_off":
+            found["round_off"].append((row.amount.value, None))
         elif re.search(r"\b(CGST|CENTRAL TAX)\b", upper):
             found["cgst"].append((row.amount.value, None))
             table_tax_seen = True
