@@ -2780,7 +2780,7 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - `/readyz` 200; 0.1.19 in api, worker and ai-worker; 0 log errors; counters unchanged.
 - **Rollback:** re-tag `:pre-b20` → `:latest` and `docker compose up -d api worker ai-worker`. No migration.
 
-## D129 - b21 live: permanent delete of removed files, fresh re-upload (12 Nov 2026; legacy cleanup not yet applied)
+## D129 - b21 live: permanent delete of removed files, fresh re-upload (12 Nov 2026; legacy cleanup applied)
 - **Owner decision (11 Nov):** do all three phases. Removing an invoice, PO or GRN permanently deletes everything derived from it. Uploading the same bytes again is a new file and a new document, read from scratch, with a new AI call where AI applies. The audit log stays intact. This reverses TR-DAT-4/TR-DAT-7 for removed files only. Plan: `docs/claude/plan-hard-delete.md`.
 - **What:**
   - Alembic 0038; engine unchanged (0.1.19, no rule path touched).
@@ -2858,5 +2858,17 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - **Migration:** `docker compose run --rm --no-deps setup` applied 0037 to 0038 with no data change. `rb_purge_rows` is owned by reconbench_migrator, SECURITY DEFINER, executable by reconbench_app only.
   - **Swap:** `docker compose up -d --no-deps api worker ai-worker`; `/readyz` 200; engine 0.1.19 and the purge module present in all three; the delete-impact route answers 401 unauthenticated (not 404); the web serves the new delete dialog; 0 log errors in the first 3 minutes.
   - **Dry run of the legacy cleanup on live (read-only):** 23 files, 30 documents, 83 versions, 158 lines, 34 AI requests, 6 cached AI answers, 143 links, 46 cases, 3 exports; 10 files affect other documents or exports; identical to the rehearsal. Live unchanged afterwards (23 removed files, 1050 audit rows).
-  - **Not done:** `--apply` of the legacy cleanup (owner's go); push to origin.
+  - **Not done at deploy time:** the legacy cleanup `--apply` (owner's go, done below); push to origin.
 - **Rollback:** re-tag `:pre-b21` to `:latest` and `docker compose up -d api worker ai-worker`. Migration 0038 can stay: the older code is compatible with it. Anything the cleanup or a Remove has deleted comes back only from the backup.
+- **Legacy cleanup applied on live (12 Nov, owner's go "Apply cleanup"):**
+  - **Run:** `python -m reconbench_app.purge --workspace <id> --actor <user id> --apply` in the worker container; exit 0 in 6 s; 23 files processed; every stored object deleted (bucket 95 to 69 objects, 26 deleted).
+  - **Before to after:** documents 564 to 534; versions 2731 to 2648; source files 47 to 24; AI requests 166 to 132; cached AI answers 19 to 13; exports 8 to 5; current cases 30 to 18; audit rows 1050 to 1073 (23 `file.purge`).
+  - **Checks:**
+    - no removed file is left;
+    - the audit hash chain has 0 breaks;
+    - no link points at a missing document;
+    - no job waiting, running or newly failed;
+    - `/readyz` 200 and 0 log errors in the following 5 minutes.
+  - **Same as the rehearsal on the copy of live:** the numbers match.
+  - **Still there:** 11 withdrawn documents belong to files that were not removed; the cleanup does not touch them. 40 objects in the bucket that no row names (39 under another workspace id, 1 export) are untouched, as planned.
+  - **Next for the owner:** a new Reconciliation (old results of 10 of the files' neighbours were cleared), then decide about the 40 unreferenced objects. KI-013 removed.
