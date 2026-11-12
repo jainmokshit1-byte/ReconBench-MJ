@@ -2779,3 +2779,75 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - build took 8 s with the package layer cached (D127 build fix confirmed);
   - `/readyz` 200; 0.1.19 in api, worker and ai-worker; 0 log errors; counters unchanged.
 - **Rollback:** re-tag `:pre-b20` → `:latest` and `docker compose up -d api worker ai-worker`. No migration.
+
+## D129 - b21: permanent delete of removed files, fresh re-upload (11 Nov 2026, not yet live)
+- **Owner decision (11 Nov):** do all three phases. Removing an invoice, PO or GRN permanently deletes everything derived from it. Uploading the same bytes again is a new file and a new document, read from scratch, with a new AI call where AI applies. The audit log stays intact. This reverses TR-DAT-4/TR-DAT-7 for removed files only. Plan: `docs/claude/plan-hard-delete.md`.
+- **What:**
+  - Alembic 0038; engine unchanged (0.1.19, no rule path touched).
+  - `reconbench_app/purge.py` (plan, guards, FK-ordered delete, object delete, legacy CLI).
+  - `IngestionService.remove_file` replaces `soft_delete`; new `delete_impact`.
+  - `GET /files/{id}/delete-impact`; `DELETE /files/{id}?confirm_dependents=`.
+  - The web confirm dialog shows the summary.
+- **How the guard works:**
+  - `forbid_mutation()` lets a DELETE through only inside `rb_purge_rows`. That function is SECURITY DEFINER, owned by reconbench_migrator, takes an allowlist of 30 tables, and turns `reconbench.purge` on around its one DELETE.
+  - The flag alone, or the migrator role alone, is not enough.
+  - UPDATE and TRUNCATE stay forbidden everywhere.
+  - `audit_log`, `run_manifest`, `config_version` and the provider tables can never be deleted from.
+  - Live logs in as a superuser, so the trigger is the real guard there.
+- **What one Remove deletes (one transaction):**
+  - the file and its ZIP children;
+  - the versions read from them, plus versions derived from them and consensus results;
+  - documents left with no version;
+  - lines, evidence, identities, text, page images, warnings and events;
+  - AI requests, calls and consensus rows, plus the AI cache rows those requests used or wrote (by id, `cache_key` and the versions' content hash);
+  - links (and links that superseded them);
+  - every reconciliation case that used a deleted document, line or link, with its line results, actions, AI opinions and current-case row;
+  - exports of those runs;
+  - PO ledger rows, opening balances, dirty scopes, duplicate holds and link resolutions.
+- **After commit:** stored objects are deleted with 3 tries, then a `purge_objects` retry job.
+- **Kept:** audit rows (old `document.correct` rows can hold corrected values), runs and run manifests (IDs only), vendors, aliases and layout profiles.
+- **Safeguards:**
+  - **Confirmation:** the API refuses (409 `delete_needs_confirmation`) when another document would lose a case or one of its own links, or an export would go, unless `confirm_dependents=true`. The web always shows the summary first.
+  - **Busy work:** a delete is refused while the file is being read, an AI request for it is in flight, or a reconciliation run is queued or running.
+  - **Shared documents:** a document that still has versions from another live file keeps them. If one of those is built from the deleted file, the delete is refused.
+  - **Re-mapping:** documents that lost a link are queued for re-mapping, and PO ledgers are rebuilt by the drain Remove already queues.
+  - **Coverage test:** a test fails when a new FK into a purged table is not handled.
+- **Fresh re-upload:**
+  - New uploads (and ZIP children) store bytes at `{workspace}/files/{file_id}`, so a late object delete never hits a new upload.
+  - A copy removed before b21 is purged first, then a new row is inserted. Nothing is reactivated.
+  - The KI-013 revive path no longer runs for removed files.
+- **Legacy clean-up:** `python -m reconbench_app.purge --workspace <id> --actor <user id>` (dry run) and then `--apply`. Live has 23 removed files.
+- **Final verification (11 Nov, before any commit; live was only read: one pg_dump, a bucket listing):**
+  - **Gaps found and fixed:**
+    - A repeated export request could be answered with a deleted export (idempotency record): now deleted with the export.
+    - A shared H2 line-opinion request kept a cached answer holding the deleted lines' values: the cache row now goes, the request stays.
+    - A case whose invoice lost a link but kept no line results survived: now deleted.
+    - A kept case whose stored checks named a purged document (for example a duplicate check) survived: any case naming a deleted document, version, line or link in its checks, inputs, link summary or line results is now deleted.
+    - A queued `recompute_po` job for a deleted PO failed: it now finishes.
+    - The cleanup command only counted object deletes that failed: it now prints the keys, since the rows are already gone.
+  - **Tests (throwaway postgres:16.15 + a throwaway MinIO, synthetic data):**
+    - offline 1741 passed, 22 skipped;
+    - integration 203 passed across 31 files; the only failures are the 2 known KI-003 `test_page_split` tests;
+    - new: 15 in `test_purge_verification` and 6 in `test_purge_file`, plus 3 fresh-AI-call tests for invoice, GRN and PO.
+  - **What the new tests prove:**
+    - after deleting an invoice, a GRN or a PO from a reconciled PO + 2 GRN + 2 invoices, the reconciliation equals a workspace that never had it;
+    - the same bytes uploaded again give a new file, document and version 1, and the same result as a late upload;
+    - no uploaded number or description is left in any text, jsonb or bytea column;
+    - a failure after the deletes rolls everything back and keeps the stored file;
+    - a failed object delete is retried and queued, and the retry job runs against the real queue table;
+    - delete and re-upload work against real S3 (no delete markers);
+    - queued jobs for deleted rows finish.
+  - **Existing engine behaviour found, not caused by this change:** a GRN uploaded late onto an already-reconciled PO comes out as "link inferred" (the link logic is capacity-based). A delete and re-upload gives exactly what that late upload gives.
+  - **Rehearsal on a restored copy of live (pg_dump of 11 Nov, roles restored):**
+    - migration 0038 applied in 1.2 s; the function is owned by reconbench_migrator and executable by reconbench_app only;
+    - the legacy cleanup purged 23 files, 30 documents and 83 versions in 3 s: 41 to 46 cases, 6 cached AI answers, 3 exports and 26 stored objects; all 26 exist in the live bucket and none is used by a kept file or export;
+    - afterwards only audit rows and run manifests still name a purged id, documents and lines that were not purged are byte-identical, the audit hash chain verifies (0 breaks), and the app role still cannot delete history;
+    - a reconciliation re-run changed 0 of 18 invoices (matched 12 to 12);
+    - the dry run changed nothing, and an injected object-store failure gave exit 1 and listed the key.
+- **Known limits (decided or to decide):**
+  - **Left behind:** audit rows (old `document.correct` rows can hold corrected values), run manifests (ids only, so old runs can no longer be replayed exactly), vendor master records, aliases and layout profiles, and older database dumps.
+  - **Orphan objects:** the live bucket holds 40 objects that no database row names (39 under another workspace id, 1 export); no purge removes them.
+  - **Rollback of data:** none after a purge except the backup.
+  - **Window:** a reconciliation run started in the instant between the guard check and the commit would fail on a missing row; no data is corrupted.
+  - **Scale:** a delete scans the stored checks of every case in the workspace; fine at 200 cases, to be measured at tens of thousands.
+- **Not done:** commit, deploy, the legacy purge on live, a click-through of the delete dialog in a browser (vitest only), and a real worker consuming the object-delete retry job.

@@ -855,7 +855,10 @@ export interface paths {
         get: operations["get_file_api_v1_files__file_id__get"];
         put?: never;
         post?: never;
-        /** Delete File */
+        /**
+         * Delete File
+         * @description Permanently delete the file and everything read from it (D129).
+         */
         delete: operations["delete_file_api_v1_files__file_id__delete"];
         options?: never;
         head?: never;
@@ -906,6 +909,26 @@ export interface paths {
         };
         /** File Content Link */
         get: operations["file_content_link_api_v1_files__file_id__content_link_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/files/{file_id}/delete-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * File Delete Impact
+         * @description What deleting the file would permanently remove. Changes nothing.
+         */
+        get: operations["file_delete_impact_api_v1_files__file_id__delete_impact_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4907,7 +4930,9 @@ export interface operations {
     };
     delete_file_api_v1_files__file_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm_dependents?: boolean;
+            };
             header?: never;
             path: {
                 file_id: string;
@@ -5058,6 +5083,37 @@ export interface operations {
         };
     };
     file_content_link_api_v1_files__file_id__content_link_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    file_delete_impact_api_v1_files__file_id__delete_impact_get: {
         parameters: {
             query?: never;
             header?: never;

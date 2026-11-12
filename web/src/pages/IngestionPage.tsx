@@ -25,6 +25,7 @@ import {
   DUPLICATE_REASON_TEXT,
   getBatchSummary,
   getDocuments,
+  getDeleteImpact,
   getFileErrors,
   getIngestionClientConfig,
   listBatches,
@@ -610,8 +611,21 @@ export function IngestionPage() {
   };
 
   const removeServerFile = (file: IngestionFile) => {
-    if (!window.confirm(`Remove ${file.display_name}? Any documents created from it will be withdrawn from this workspace.`)) return;
-    void runAction(() => removeFile(file.id, csrfToken), `${file.display_name} was removed. Its extracted documents are withdrawn.`);
+    void runAction(async () => {
+      const impact = await getDeleteImpact(file.id);
+      const lines = [
+        `Delete ${file.display_name} permanently?`,
+        `${impact.documents} document(s) read from it, their values, AI readings and history will be deleted. This cannot be undone.`,
+      ];
+      if (impact.affectedDocuments.length > 0) {
+        const names = impact.affectedDocuments.map((item) => `${item.docType.toUpperCase()} ${item.docNo ?? "(no number)"}`);
+        lines.push(`These documents lose their links or reconciliation results and need a new reconciliation run: ${names.join(", ")}.`);
+      }
+      if (impact.exports > 0) lines.push(`${impact.exports} Excel export(s) that include it will be deleted.`);
+      if (!window.confirm(lines.join("\n\n"))) return;
+      await removeFile(file.id, csrfToken);
+      setInfo(`${file.display_name} was deleted.`);
+    });
   };
 
   const resolveMismatch = (file: IngestionFile, acceptSuggested: boolean) => {

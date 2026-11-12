@@ -1350,3 +1350,115 @@ def test_vllm_reader_reads_one_page_per_call_and_feeds_the_same_pipeline(
     by_field = {item["field"]: item for item in view["suggestions"] if item["scope"] == "header"}
     assert by_field["doc_no"]["value"] == INVOICE_NO
     assert page["image_sha256"] == _page_rows(engine, world)[0]["image_sha256"]
+
+
+def test_a_deleted_scanned_invoice_is_read_by_ai_again_after_re_upload(
+    engine: Engine, keys: tuple[Keyring, SealingPublicKey], make_world: Any
+) -> None:
+    """D129: delete purges the AI answer and its cache, so the same bytes get a fresh call."""
+
+    world = make_world()
+    content = synthetic_invoice_pdf()
+    document_id = _upload(world, content, name="vision-invoice.pdf")
+    assert _prepare(world) == ["queued"]
+    [request_id] = world.ai_queue.request_ids
+    first = _Recorder([json.dumps(recorded_response())])
+    assert _runner(engine, keys[0], first).run(request_id).state == "succeeded"
+    assert len(first.calls) == 1
+    cache = metadata.tables["ai_cache"]
+    versions = metadata.tables["document_version"]
+    with engine.connect() as connection:
+        file_id = connection.scalar(
+            sa.select(versions.c.source_file_id).where(versions.c.document_id == document_id)
+        )
+        cached = connection.scalar(
+            sa.select(sa.func.count()).where(cache.c.workspace_id == world.workspace_id)
+        )
+    assert cached, "the first answer was cached, so a re-read would have reused it"
+
+    deleted = world.client.delete(f"/api/v1/files/{file_id}", headers={"X-CSRF-Token": CSRF})
+    assert deleted.status_code == 204, deleted.text
+    with engine.connect() as connection:
+        for table in (cache, REQUESTS, PAGES):
+            assert not connection.scalar(
+                sa.select(sa.func.count()).where(table.c.workspace_id == world.workspace_id)
+            ), table.name
+
+    world.queue.vision_versions.clear()
+    world.ai_queue.request_ids.clear()
+    again = _upload(world, content, name="vision-invoice.pdf")
+    assert again != document_id
+    assert _prepare(world) == ["queued"]
+    [fresh_request] = world.ai_queue.request_ids
+    second = _Recorder([json.dumps(recorded_response())])
+    result = _runner(engine, keys[0], second).run(fresh_request)
+    assert result.state == "succeeded"
+    assert len(second.calls) == 1  # a new provider call, not a cache hit
+
+
+def _po_pdf() -> bytes:
+    buffer = io.BytesIO()
+    pdf = canvas.Canvas(buffer, pagesize=(595, 842))
+    pdf.setFont("Helvetica-Bold", 16)
+    pdf.drawString(200, 790, "PURCHASE ORDER")
+    pdf.setFont("Helvetica", 10)
+    for index, line in enumerate(
+        (
+            "PO No: PO/SYN/26-27/04-077",
+            "PO Date: 01/04/2026",
+            f"Supplier: {SUPPLIER_NAME}",
+            f"Supplier GSTIN: {SUPPLIER_GSTIN}",
+            "1  Synthetic Laptop Model X1   8471   2 Nos   50,000.00   1,00,000.00",
+            "Taxable Value: 1,00,000.00",
+        )
+    ):
+        pdf.drawString(40, 750 - index * 18, line)
+    pdf.showPage()
+    pdf.save()
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("zone", ["grn", "po"])
+def test_a_deleted_scanned_grn_or_po_is_read_by_ai_again_after_re_upload(
+    engine: Engine, keys: tuple[Keyring, SealingPublicKey], make_world: Any, zone: str
+) -> None:
+    """D129: the same holds for GRNs and POs: delete purges the cache, a re-upload calls again."""
+
+    world = make_world()
+    content = _grn_pdf() if zone == "grn" else _po_pdf()
+    document_id = _upload(world, content, name=f"vision-{zone}.pdf", zone=zone)
+    assert _prepare(world) == ["queued"]
+    [request_id] = world.ai_queue.request_ids
+    first = _Recorder([json.dumps(recorded_response())])
+    _runner(engine, keys[0], first).run(request_id)
+    assert len(first.calls) == 1
+    cache = metadata.tables["ai_cache"]
+    versions = metadata.tables["document_version"]
+    with engine.connect() as connection:
+        file_id = connection.scalar(
+            sa.select(versions.c.source_file_id).where(versions.c.document_id == document_id)
+        )
+        assert connection.scalar(
+            sa.select(sa.func.count()).where(cache.c.workspace_id == world.workspace_id)
+        )
+
+    deleted = world.client.delete(
+        f"/api/v1/files/{file_id}?confirm_dependents=true", headers={"X-CSRF-Token": CSRF}
+    )
+    assert deleted.status_code == 204, deleted.text
+    with engine.connect() as connection:
+        for table in (cache, REQUESTS, PAGES, DOCUMENTS):
+            assert not connection.scalar(
+                sa.select(sa.func.count()).where(table.c.workspace_id == world.workspace_id)
+            ), table.name
+
+    world.queue.vision_versions.clear()
+    world.ai_queue.request_ids.clear()
+    again = _upload(world, content, name=f"vision-{zone}.pdf", zone=zone)
+    assert again != document_id
+    assert _prepare(world) == ["queued"]
+    [fresh_request] = world.ai_queue.request_ids
+    assert fresh_request != request_id
+    second = _Recorder([json.dumps(recorded_response())])
+    _runner(engine, keys[0], second).run(fresh_request)
+    assert len(second.calls) == 1  # a new provider call, never a cache hit

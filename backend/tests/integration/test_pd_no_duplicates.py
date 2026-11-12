@@ -280,7 +280,7 @@ def test_po_reimport_unchanged_is_skipped_and_changed_is_an_amendment(
     assert _count(scratch_engine, "document", workspace_id=ws, doc_type="po") == 1
     assert _count(scratch_engine, "document_version", workspace_id=ws) == versions + 1
     # Removing the first export keeps the PO alive: the amendment is current.
-    ingestion.soft_delete(actor, first)
+    ingestion.remove_file(actor, first)
     document = metadata.tables["document"]
     with scratch_engine.connect() as connection:
         withdrawn = connection.scalar(
@@ -390,7 +390,7 @@ def test_other_supplier_and_withdrawn_original_are_not_duplicates(
     assert ingestion.list_duplicate_holds(ws, file_id=other) == []
     assert len(_invoices(scratch_engine, ws, "INV-DUP-11")) == 2
     # The original file removed: its document is withdrawn and no longer counts.
-    ingestion.soft_delete(actor, first)
+    ingestion.remove_file(actor, first)
     again = _upload_invoice(
         ingestion, actor, batch_id, "inv-again.csv", _invoice("INV-DUP-11", day, quantity="5"), 300
     )
@@ -447,9 +447,7 @@ def test_zip_with_same_file_twice_produces_one_document(
     assert _count(scratch_engine, "document_version", workspace_id=ws) == 1
 
 
-def test_withdrawn_document_reuploaded_is_ingested(
-    scratch_engine: Engine, tmp_path: Any
-) -> None:
+def test_withdrawn_document_reuploaded_is_ingested(scratch_engine: Engine, tmp_path: Any) -> None:
     actor, ingestion, batch_id = _setup(scratch_engine, "dup-withdrawn-reupload", tmp_path)
     ws = actor.workspace_id
     day = date(2026, 9, 5)
@@ -459,16 +457,9 @@ def test_withdrawn_document_reuploaded_is_ingested(
     assert len(invoices) == 1
     assert invoices[0].withdrawn_at is None
 
-    # Soft delete the file -> withdraws the document
-    ingestion.soft_delete(actor, first_file)
-    with scratch_engine.connect() as connection:
-        doc_tab = metadata.tables["document"]
-        withdrawn_at = connection.scalar(
-            sa.select(doc_tab.c.withdrawn_at).where(
-                doc_tab.c.workspace_id == ws, doc_tab.c.id == invoices[0].id
-            )
-        )
-    assert withdrawn_at is not None
+    # Removing the file deletes the document for good (D129).
+    ingestion.remove_file(actor, first_file)
+    assert _invoices(scratch_engine, ws, "INV-DUP-WITHDRAWN") == []
 
     # Re-upload the exact same file
     receipt = ingestion.receive_file(
@@ -481,7 +472,7 @@ def test_withdrawn_document_reuploaded_is_ingested(
         file_format=FileFormat.CSV,
         stream=io.BytesIO(content),
     )
-    assert receipt.file_id == first_file
+    assert receipt.file_id != first_file  # a new file, read from scratch
     assert receipt.duplicate is False
     ingestion.queue_files(actor, batch_id=batch_id)
     ingestion.ingest_file(receipt.file_id, job_id=200)
@@ -498,5 +489,4 @@ def test_withdrawn_document_reuploaded_is_ingested(
         if row.withdrawn_at is None
     ]
     assert len(active_invoices) == 1
-    assert active_invoices[0].id == invoices[0].id
-
+    assert active_invoices[0].id != invoices[0].id

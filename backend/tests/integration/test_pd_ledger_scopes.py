@@ -206,9 +206,10 @@ def test_withdrawn_po_in_a_dirty_scope_is_processed_without_error(
     assert {withdrawn_po, active_po} <= _ledger_po_ids(engine, workspace_id)
     active_before = [row for row in _stored_state(engine, workspace_id) if row[0] == str(active_po)]
 
-    # Removing the PO file withdraws the PO and marks its scope dirty (as on live).
-    ingestion.soft_delete(actor, first["po"])
-    assert ("po", withdrawn_po) in _open_scopes(engine, workspace_id)
+    # Removing the PO file deletes the PO, its ledger and its scope in one go (D129).
+    ingestion.remove_file(actor, first["po"], confirm_dependents=True)
+    assert ("po", withdrawn_po) not in _open_scopes(engine, workspace_id)
+    assert withdrawn_po not in _ledger_po_ids(engine, workspace_id)
     with pytest.raises(ValueError):
         # The old rule still applies to a single rebuild of a document that is no PO at all.
         ledger.rebuild_po(workspace_id, UUID(int=0))
@@ -216,18 +217,9 @@ def test_withdrawn_po_in_a_dirty_scope_is_processed_without_error(
     result = ledger.drain_dirty_scopes(workspace_id, sweep=True)
 
     assert result["failed"] == 0
-    assert result["processed"] == result["scopes"] >= 1
-    assert ("po", withdrawn_po) not in _open_scopes(engine, workspace_id)
-    assert withdrawn_po not in _ledger_po_ids(engine, workspace_id)
     active_after = [row for row in _stored_state(engine, workspace_id) if row[0] == str(active_po)]
     assert active_after == active_before
     assert _stored_state(engine, workspace_id) == _full_recompute_state(engine, workspace_id)
-    # A single rebuild of the withdrawn PO (an old queued job) no longer raises either.
-    assert ledger.rebuild_po(workspace_id, withdrawn_po) == {
-        "lines": 0,
-        "entries": 0,
-        "changed": False,
-    }
 
 
 def test_one_failing_po_never_rolls_back_the_other_scopes(
@@ -302,7 +294,7 @@ def test_unmarked_input_change_queues_a_drain_that_equals_a_full_recompute(
     # Removing the invoice file changes the PO's inputs without marking any scope;
     # it now queues the drain job, whose sweep brings the ledger to the full recompute.
     drains = queue.drains
-    ingestion.soft_delete(actor, files["invoice"])
+    ingestion.remove_file(actor, files["invoice"])
     assert queue.drains == drains + 1
     assert _stored_state(engine, workspace_id) != _full_recompute_state(engine, workspace_id)
     ledger.drain_dirty_scopes(workspace_id, sweep=True)

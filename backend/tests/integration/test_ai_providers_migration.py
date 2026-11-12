@@ -30,6 +30,8 @@ ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 MODEL = "gemini-3.8-flash"
 
 _REWIND = (
+    # 0038 (permanent purge, D129) is removed first; the upgrade re-applies it.
+    "DROP FUNCTION rb_purge_rows(uuid, text, text, uuid[])",
     # 0036 (waiting for reading, PD-2f) is removed first; the upgrade re-applies it.
     "ALTER TABLE document DROP CONSTRAINT document_reading_state_ck, "
     "DROP COLUMN reading_failure_code, DROP COLUMN reading_state",
@@ -98,7 +100,7 @@ def migrated() -> Iterator[tuple[Engine, dict[str, UUID], UUID]]:
     try:
         with engine.begin() as connection:
             heads = set(MigrationContext.configure(connection).get_current_heads())
-            assert heads == {"0037"}, heads
+            assert heads == {"0038"}, heads
             for statement in _REWIND:
                 connection.exec_driver_sql(statement)
             user_id = connection.scalar(sa.text("SELECT id FROM app_user LIMIT 1"))

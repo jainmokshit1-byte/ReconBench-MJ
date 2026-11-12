@@ -137,11 +137,12 @@ def scratch_engine() -> Iterator[Engine]:
                 "0035",
                 "0036",
                 "0037",
+                "0038",
             }:
                 raise RuntimeError(
-                    "Phase 4.11/4.13 source database must be at Alembic revision 0015 to 0037"
+                    "Phase 4.11/4.13 source database must be at Alembic revision 0015 to 0038"
                 )
-            if revision != "0037":
+            if revision != "0038":
                 previous_migrator_url = os.environ.get("RB_MIGRATOR_DATABASE_URL")
                 os.environ["RB_MIGRATOR_DATABASE_URL"] = scratch_url.render_as_string(
                     hide_password=False

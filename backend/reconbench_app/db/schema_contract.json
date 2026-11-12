@@ -650,8 +650,8 @@
       "owner": "reconbench_migrator"
     },
     "duplicate_hold": {
-      "is_partition": false,
       "kind": "r",
+      "is_partition": false,
       "owner": "reconbench_migrator"
     },
     "export_file": {
@@ -859,7 +859,7 @@
     "forbid_mutation()": {
       "kind": "f",
       "owner": "reconbench_migrator",
-      "sha256": "818e715b3ae690523266b3078934b95c49722fb96ac050f5f93c686dccf26bde",
+      "sha256": "94be82728f655fb41d343aa3ea85ebab06821b844b157ce71288c4fe3db5f726",
       "security_definer": false,
       "volatility": "v",
       "strict": false,
@@ -1025,6 +1025,18 @@
       "strict": false,
       "parallel": "u",
       "config": []
+    },
+    "rb_purge_rows(p_workspace uuid, p_table text, p_column text, p_ids uuid[])": {
+      "kind": "f",
+      "owner": "reconbench_migrator",
+      "sha256": "b07d489938a8a21e5c6d7fec847f8e24ce1d7ab0420305e5817e11a051ed6146",
+      "security_definer": true,
+      "volatility": "v",
+      "strict": false,
+      "parallel": "u",
+      "config": [
+        "search_path=public, pg_temp"
+      ]
     },
     "set_limit(real)": {
       "kind": "f",
@@ -3827,6 +3839,13 @@
       "is_grantable": false
     },
     {
+      "kind": "routine",
+      "object": "public.rb_purge_rows(p_workspace uuid, p_table text, p_column text, p_ids uuid[])",
+      "grantee": "reconbench_app",
+      "privilege_type": "EXECUTE",
+      "is_grantable": false
+    },
+    {
       "kind": "schema",
       "object": "public",
       "grantee": "PUBLIC",
@@ -5738,13 +5757,13 @@
     "extensions": 2,
     "views": 4,
     "materialized_views": 0,
-    "routines": 38,
+    "routines": 39,
     "triggers": 31,
     "enums": 40,
     "domains": 5,
     "sequences": 1,
     "foreign_keys": 180,
-    "explicit_acls": 272,
+    "explicit_acls": 273,
     "default_privileges": 7
   }
 }

@@ -219,7 +219,7 @@ def test_removing_the_older_copy_releases_the_held_one(
         _scanned(DocType.PO, "PO-X-1", gstin=_GSTIN, name=_VENDOR_NAME),
     )
     assert _usable_ids(engine, actor.workspace_id) == {first}
-    ingestion.soft_delete(actor, first_file)
+    ingestion.remove_file(actor, first_file)
     assert _open_warnings(engine, second) == []
     assert _usable_ids(engine, actor.workspace_id) == {second}
 
@@ -236,7 +236,7 @@ def test_removing_the_newer_copy_leaves_the_older_one_in_use(
         "scan-po.pdf",
         _scanned(DocType.PO, "PO-X-1", gstin=_GSTIN, name=_VENDOR_NAME),
     )
-    ingestion.soft_delete(actor, scan_file)
+    ingestion.remove_file(actor, scan_file)
     assert _open_warnings(engine, first) == []
     assert _usable_ids(engine, actor.workspace_id) == {first}
     assert second not in _usable_ids(engine, actor.workspace_id)

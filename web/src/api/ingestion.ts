@@ -343,8 +343,33 @@ export async function retryFile(fileId: string, csrfToken: string): Promise<void
   await request(`/files/${encodeURIComponent(fileId)}/retry`, csrfToken, { method: "POST" });
 }
 
+export interface DeleteImpact {
+  documents: number;
+  reconciliationCases: number;
+  exports: number;
+  affectedDocuments: { docType: string; docNo: string | null }[];
+}
+
+/** What deleting the file would permanently remove (D129). Changes nothing. */
+export async function getDeleteImpact(fileId: string): Promise<DeleteImpact> {
+  const value: unknown = await json(await request(`/files/${encodeURIComponent(fileId)}/delete-impact`, null));
+  if (!isRecord(value)) throw new Error("The server returned an invalid delete summary.");
+  const count = (key: string) => (typeof value[key] === "number" ? (value[key] as number) : 0);
+  const affected = Array.isArray(value["affected_documents"]) ? value["affected_documents"] : [];
+  return {
+    documents: count("documents"),
+    reconciliationCases: count("reconciliation_cases"),
+    exports: count("exports"),
+    affectedDocuments: affected.filter(isRecord).map((item) => ({
+      docType: String(item["doc_type"]),
+      docNo: typeof item["doc_no"] === "string" ? item["doc_no"] : null,
+    })),
+  };
+}
+
 export async function removeFile(fileId: string, csrfToken: string): Promise<void> {
-  await request(`/files/${encodeURIComponent(fileId)}`, csrfToken, { method: "DELETE" });
+  // The person has seen the delete summary, which lists any other documents affected.
+  await request(`/files/${encodeURIComponent(fileId)}?confirm_dependents=true`, csrfToken, { method: "DELETE" });
 }
 
 export async function saveColumnMapping(

@@ -61,7 +61,7 @@ from reconbench_core.schema import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine, RowMapping
 
-from reconbench_app import reading_state
+from reconbench_app import purge, reading_state
 from reconbench_app.ai import h1, shadow, vision
 from reconbench_app.ai.contracts import (
     FieldKind,
@@ -73,7 +73,7 @@ from reconbench_app.ai.contracts import (
 from reconbench_app.ai.limits import AiLimits, LimitsState
 from reconbench_app.ai.validators import GroundedSuggestion, validate_h1
 from reconbench_app.audit import write_audit_event
-from reconbench_app.authorization import ActorContext, requires
+from reconbench_app.authorization import P0_EFFECTIVE_ROLE, ActorContext, requires
 from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 from reconbench_app.document_identity import (
@@ -677,7 +677,10 @@ class IngestionService:
     ) -> UploadReceipt:
         limits = self.limits(actor.workspace_id)
         table = metadata.tables["source_file"]
-        key = f"{actor.workspace_id}/sha256/{sha256}"
+        file_id = new_id()
+        # One object per upload: a late delete of a purged copy never hits a new upload.
+        key = f"{actor.workspace_id}/files/{file_id}"
+        purged_keys: set[str] = set()
 
         with self.engine.begin() as connection:
             batch_exists = connection.scalar(
@@ -699,6 +702,13 @@ class IngestionService:
             )
             if existing is not None and existing["status"] != "removed":
                 return self._duplicate_receipt(connection, actor, existing, display_name)
+            # "reactivated" now means a copy removed before b21 was purged first; the upload is
+            # always a new file with a new id.
+            reactivated = existing is not None
+            if existing is not None:
+                purged_keys = self._purge_file(
+                    connection, actor, cast(UUID, existing["id"]), confirm_dependents=True
+                )
 
             oversized = size_bytes > limits.max_file_bytes
             if not oversized:
@@ -707,75 +717,37 @@ class IngestionService:
                 except (BotoCoreError, OSError) as exc:
                     raise ObjectStoreUnavailable from exc
 
-            if existing is not None:
-                values = {
-                    "batch_id": batch_id,
-                    "parent_file_id": None,
-                    "display_name": safe_display_name(display_name),
-                    "archive_path": None,
-                    "zone": zone.value,
-                    "zone_uploaded": zone.value,
-                    "format": file_format.value,
-                    "sniffed_type": None,
-                    "mismatch_state": "none",
-                    "status": "failed" if oversized else "staged",
-                    "error_code": "FILE_TOO_LARGE" if oversized else None,
-                    "error_message": "The file exceeds the configured upload limit."
-                    if oversized
-                    else None,
-                    "attempt_count": 0,
-                    "size_bytes": size_bytes,
-                    "object_key": key,
-                    "docs_found": 0,
-                    "docs_new": 0,
-                    "docs_updated": 0,
-                    "docs_skipped": 0,
-                    "uploaded_by": actor.actor_id,
-                    "queued_at": None,
-                    "parse_started_at": None,
-                    "parse_finished_at": None,
-                    "removed_at": None,
-                    "removed_by": None,
-                    "object_purged_at": None,
-                    "version": table.c.version + 1,
-                }
-                connection.execute(
-                    sa.update(table).where(table.c.id == existing["id"]).values(**values)
-                )
-                file_id = cast(UUID, existing["id"])
-                reactivated = True
-            else:
-                file_id = new_id()
-                try:
-                    # The unique (workspace, sha256) index is the guard against two
-                    # simultaneous uploads of the same bytes: the later one is a duplicate.
-                    with connection.begin_nested():
-                        self._insert_received_file(
-                            connection,
-                            actor,
-                            file_id=file_id,
-                            batch_id=batch_id,
-                            sha256=sha256,
-                            display_name=display_name,
-                            zone=zone,
-                            file_format=file_format,
-                            oversized=oversized,
-                            size_bytes=size_bytes,
-                            key=key,
-                        )
-                except sa.exc.IntegrityError:
-                    raced = (
-                        connection.execute(
-                            sa.select(table).where(
-                                table.c.workspace_id == actor.workspace_id,
-                                table.c.sha256 == sha256,
-                            )
-                        )
-                        .mappings()
-                        .one()
+            try:
+                # The unique (workspace, sha256) index is the guard against two
+                # simultaneous uploads of the same bytes: the later one is a duplicate.
+                with connection.begin_nested():
+                    self._insert_received_file(
+                        connection,
+                        actor,
+                        file_id=file_id,
+                        batch_id=batch_id,
+                        sha256=sha256,
+                        display_name=display_name,
+                        zone=zone,
+                        file_format=file_format,
+                        oversized=oversized,
+                        size_bytes=size_bytes,
+                        key=key,
                     )
-                    return self._duplicate_receipt(connection, actor, raced, display_name)
-                reactivated = False
+            except sa.exc.IntegrityError:
+                raced = (
+                    connection.execute(
+                        sa.select(table).where(
+                            table.c.workspace_id == actor.workspace_id,
+                            table.c.sha256 == sha256,
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                if not oversized:
+                    self._delete_objects({key})
+                return self._duplicate_receipt(connection, actor, raced, display_name)
 
             _event(
                 connection,
@@ -799,6 +771,7 @@ class IngestionService:
                     )
                 )
 
+        self._delete_objects(purged_keys)
         return UploadReceipt(
             file_id=file_id,
             sha256=sha256,
@@ -1326,7 +1299,40 @@ class IngestionService:
         return dict(updated)
 
     @requires("files.upload")
-    def soft_delete(self, actor: ActorContext, file_id: UUID) -> dict[str, Any]:
+    def delete_impact(self, actor: ActorContext, file_id: UUID) -> dict[str, Any]:
+        """What removing ``file_id`` would permanently delete. Reads only."""
+
+        source = metadata.tables["source_file"]
+        with self.engine.connect() as connection:
+            exists = connection.scalar(
+                sa.select(source.c.id).where(
+                    source.c.workspace_id == actor.workspace_id,
+                    source.c.id == file_id,
+                    source.c.removed_at.is_(None),
+                )
+            )
+            if exists is None:
+                raise IngestionFailure("FILE_NOT_FOUND", "The file was not found.")
+            plan = purge.build_plan(connection, actor.workspace_id, file_id)
+            return {
+                "file_id": file_id,
+                **plan.summary(),
+                "needs_confirmation": plan.needs_confirmation(),
+                "affected_documents": purge.describe_affected(connection, plan),
+            }
+
+    @requires("files.upload")
+    def remove_file(
+        self, actor: ActorContext, file_id: UUID, *, confirm_dependents: bool = False
+    ) -> dict[str, Any]:
+        """Remove a file and permanently delete everything read from it (D129).
+
+        One transaction: the documents are withdrawn first (held copies released, ledgers
+        marked), then every row derived from the file is deleted. Stored objects go after
+        commit. Raises :class:`purge.PurgeRefused` when other documents would lose
+        reconciliation cases or links and ``confirm_dependents`` is false.
+        """
+
         source = metadata.tables["source_file"]
         document = metadata.tables["document"]
         document_version = metadata.tables["document_version"]
@@ -1400,7 +1406,76 @@ class IngestionService:
                 outcome="ok",
                 detail={"soft_deleted": True, "withdrawn_documents": len(affected)},
             )
-        return {"file_id": file_id, "status": "removed", "withdrawn_documents": len(affected)}
+            object_keys = self._purge_file(
+                connection, actor, file_id, confirm_dependents=confirm_dependents
+            )
+        self._delete_objects(object_keys)
+        return {"file_id": file_id, "status": "deleted", "deleted_documents": len(affected)}
+
+    def _purge_file(
+        self,
+        connection: Connection,
+        actor: ActorContext,
+        file_id: UUID,
+        *,
+        confirm_dependents: bool,
+    ) -> set[str]:
+        """Delete every row derived from a removed file; return object keys to delete."""
+
+        plan = purge.build_plan(connection, actor.workspace_id, file_id)
+        purge.check_can_purge(connection, plan)
+        if plan.needs_confirmation() and not confirm_dependents:
+            raise purge.PurgeRefused(
+                "DELETE_NEEDS_CONFIRMATION",
+                "Deleting this file also clears reconciliation results or links of other "
+                "documents. Confirm to delete.",
+                {
+                    **plan.summary(),
+                    "affected_documents": purge.describe_affected(connection, plan),
+                },
+            )
+        source_of = self._current_source_files(connection, actor.workspace_id, plan)
+        deleted = purge.execute_plan(connection, plan)
+        for other_file in source_of:
+            # Documents that lost a link to the deleted one are mapped again.
+            self.queue.enqueue("resolve_vendors", file_id=other_file, connection=connection)
+        write_audit_event(
+            connection,
+            actor,
+            action="file.purge",
+            target_type="file",
+            target_id=file_id,
+            after_state=purge.audit_state(plan, deleted),
+        )
+        return plan.object_keys
+
+    def _current_source_files(
+        self, connection: Connection, workspace_id: UUID, plan: purge.PurgePlan
+    ) -> set[UUID]:
+        document = metadata.tables["document"]
+        version = metadata.tables["document_version"]
+        return {
+            cast(UUID, file_id)
+            for file_id in connection.scalars(
+                sa.select(version.c.source_file_id)
+                .select_from(document.join(version, version.c.id == document.c.current_version_id))
+                .where(
+                    document.c.workspace_id == workspace_id,
+                    document.c.id.in_(plan.affected_document_ids),
+                    version.c.source_file_id.not_in(plan.file_ids),
+                )
+            )
+            if file_id is not None
+        }
+
+    def _delete_objects(self, keys: set[str]) -> None:
+        """Delete stored objects after commit; queue a retry for any that failed."""
+
+        failed = purge.delete_objects(self.object_store.delete, keys)
+        enqueue = getattr(self.queue, "enqueue_purge_objects", None)
+        if failed and callable(enqueue):
+            with self.engine.begin() as connection:
+                enqueue(object_keys=failed, connection=connection)
 
     def _settle_documents(
         self,
@@ -1848,16 +1923,40 @@ class IngestionService:
         sniffed_type: DocType | None,
         nested: bool,
     ) -> tuple[UUID, bool]:
+        purged_keys: set[str] = set()
+        result = self._insert_archive_child(
+            parent=parent,
+            path=path,
+            file_format=file_format,
+            size_bytes=size_bytes,
+            sha256=sha256,
+            stream=stream,
+            sniffed_type=sniffed_type,
+            nested=nested,
+            purged_keys=purged_keys,
+        )
+        self._delete_objects(purged_keys)  # only after the insert committed
+        return result
+
+    def _insert_archive_child(
+        self,
+        *,
+        parent: Mapping[str, Any],
+        path: str,
+        file_format: FileFormat,
+        size_bytes: int,
+        sha256: str,
+        stream: BinaryIO,
+        sniffed_type: DocType | None,
+        nested: bool,
+        purged_keys: set[str],
+    ) -> tuple[UUID, bool]:
         workspace_id = cast(UUID, parent["workspace_id"])
         source = metadata.tables["source_file"]
-        object_key = f"{workspace_id}/sha256/{sha256}"
+        child_id = new_id()
+        object_key = f"{workspace_id}/files/{child_id}"
         mismatch = sniffed_type is not None and sniffed_type.value != parent["zone"]
         failed_code = "NESTED_ARCHIVE_REJECTED" if nested else None
-        if not nested:
-            try:
-                self.object_store.put_fileobj(object_key, stream, _media_type(file_format))
-            except (BotoCoreError, OSError) as exc:
-                raise ObjectStoreUnavailable from exc
         with self.engine.begin() as connection:
             existing = (
                 connection.execute(
@@ -1877,6 +1976,21 @@ class IngestionService:
                     )
                 )
                 return cast(UUID, existing["id"]), False
+            if existing is not None:
+                # A copy removed before permanent delete existed (b21): purge it, start fresh.
+                purged_keys |= self._purge_file(
+                    connection,
+                    ActorContext(
+                        workspace_id, cast(UUID, parent["uploaded_by"]), P0_EFFECTIVE_ROLE
+                    ),
+                    cast(UUID, existing["id"]),
+                    confirm_dependents=True,
+                )
+            if not nested:
+                try:
+                    self.object_store.put_fileobj(object_key, stream, _media_type(file_format))
+                except (BotoCoreError, OSError) as exc:
+                    raise ObjectStoreUnavailable from exc
             child_failed = nested
             mismatch_state = "suggested" if mismatch else "none"
             child_status = "failed" if child_failed else "staged"
@@ -1908,23 +2022,14 @@ class IngestionService:
                 "removed_by": None,
                 "object_purged_at": None,
             }
-            if existing is not None:
-                child_id = cast(UUID, existing["id"])
-                connection.execute(
-                    sa.update(source)
-                    .where(source.c.id == child_id)
-                    .values(**child_values, version=source.c.version + 1)
+            connection.execute(
+                sa.insert(source).values(
+                    id=child_id,
+                    workspace_id=workspace_id,
+                    sha256=sha256,
+                    **child_values,
                 )
-            else:
-                child_id = new_id()
-                connection.execute(
-                    sa.insert(source).values(
-                        id=child_id,
-                        workspace_id=workspace_id,
-                        sha256=sha256,
-                        **child_values,
-                    )
-                )
+            )
             _event(
                 connection,
                 workspace_id=workspace_id,

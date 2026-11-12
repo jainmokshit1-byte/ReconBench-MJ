@@ -239,10 +239,11 @@ describe("Ingestion workflow screen", () => {
     expect(await screen.findByText("Queued")).toBeInTheDocument();
   });
 
-  it("resolves a type mismatch, retries a failure and soft-removes a parsed file", async () => {
+  it("resolves a type mismatch, retries a failure and permanently deletes a parsed file", async () => {
     let mismatch = makeFile(mismatchId, { display_name: "misfiled-po.pdf", status: "staged", mismatch_state: "suggested", sniffed_type: "po", docs_found: 0, docs_new: 0 });
     let failed = makeFile(failedId, { display_name: "retry-invoice.pdf", status: "failed", error_code: "PDF_TEXT_EXTRACTION_FAILED", docs_found: 0, docs_new: 0 });
-    let removed = makeFile(parsedId, { display_name: "remove-invoice.pdf" });
+    const removed = makeFile(parsedId, { display_name: "remove-invoice.pdf" });
+    let deleted = false;
     let outdated = makeFile(outdatedId, {
       display_name: "outdated-parser.xml",
       format: "xml",
@@ -255,7 +256,19 @@ describe("Ingestion workflow screen", () => {
       const method = init.method ?? "GET";
       if (url.pathname === "/api/v1/config") return jsonResponse(200, configResponse);
       if (url.pathname === "/api/v1/batches" && method === "GET") return jsonResponse(200, [{ id: batchId, label: "Synthetic batch", version: 1 }]);
-      if (url.pathname === "/api/v1/files" && method === "GET") return jsonResponse(200, [mismatch, failed, removed, outdated], { ETag: `"${mismatch.version}-${failed.status}-${removed.status}-${outdated.status}"` });
+      if (url.pathname === "/api/v1/files" && method === "GET") {
+        const files = deleted ? [mismatch, failed, outdated] : [mismatch, failed, removed, outdated];
+        return jsonResponse(200, files, { ETag: `"${mismatch.version}-${failed.status}-${String(deleted)}-${outdated.status}"` });
+      }
+      if (url.pathname === `/api/v1/files/${parsedId}/delete-impact` && method === "GET") {
+        return jsonResponse(200, {
+          documents: 1,
+          reconciliation_cases: 1,
+          exports: 0,
+          needs_confirmation: true,
+          affected_documents: [{ document_id: "doc-1", doc_type: "grn", doc_no: "GRN-SYN-1" }],
+        });
+      }
       if (url.pathname === `/api/v1/files/${mismatchId}` && method === "GET") return jsonResponse(200, mismatch, { ETag: '"file-v1"' });
       if (url.pathname === `/api/v1/files/${mismatchId}` && method === "PATCH") {
         expect(new Headers(init.headers).get("If-Match")).toBe('"file-v1"');
@@ -271,13 +284,18 @@ describe("Ingestion workflow screen", () => {
         return jsonResponse(202, { file_id: outdatedId, status: "queued" });
       }
       if (url.pathname === `/api/v1/files/${parsedId}` && method === "DELETE") {
-        removed = { ...removed, status: "removed", version: 2 };
+        expect(url.searchParams.get("confirm_dependents")).toBe("true");
+        deleted = true;
         return new Response(null, { status: 204 });
       }
       if (url.pathname === `/api/v1/batches/${batchId}/process` && method === "POST") return jsonResponse(202, { batch_id: batchId, queued_count: 1, jobs: [] });
       throw new Error(`Unexpected request ${method} ${url.pathname}`);
     });
-    vi.stubGlobal("confirm", () => true);
+    const confirmations: string[] = [];
+    vi.stubGlobal("confirm", (message: string) => {
+      confirmations.push(message);
+      return true;
+    });
 
     renderPage();
     const row = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
@@ -290,7 +308,10 @@ describe("Ingestion workflow screen", () => {
     fireEvent.click(within(row("outdated-parser.xml")).getByRole("button", { name: "Reprocess" }));
     expect(await within(row("outdated-parser.xml")).findByText("Queued")).toBeInTheDocument();
     fireEvent.click(within(row("remove-invoice.pdf")).getByRole("button", { name: "Remove" }));
-    expect(await within(row("remove-invoice.pdf")).findByText("Removed")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("remove-invoice.pdf")).not.toBeInTheDocument());
+    const asked = confirmations.at(-1) ?? "";
+    expect(asked).toContain("permanently");
+    expect(asked).toContain("GRN GRN-SYN-1");
   });
 
   it("asks whether a bundle PDF is split into documents and sends the answer", async () => {

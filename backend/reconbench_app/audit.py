@@ -37,6 +37,7 @@ AuditAction = Literal[
     "vendor.rename",
     "vendor.cleanup",
     "file.remove",
+    "file.purge",
     "file.duplicate_skipped",
     "file.page_split.resolve",
     "config.save",

@@ -36,6 +36,7 @@ from reconbench_app.ingestion import (
     sniff_format,
 )
 from reconbench_app.json_serialization import DecimalJSONResponse, to_jsonable
+from reconbench_app.purge import PurgeRefused
 from reconbench_app.storage import ObjectRead
 
 router = APIRouter()
@@ -290,6 +291,14 @@ def _handle_ingestion_error(exc: Exception, request: Request) -> DecimalJSONResp
             detail=str(exc),
             code=exc.code.lower(),
         )
+    if isinstance(exc, PurgeRefused):
+        return _problem(
+            request,
+            status=409,
+            title="File not deleted",
+            detail=exc.message,
+            code=exc.code.lower(),
+        )
     if isinstance(exc, ObjectStoreUnavailable):
         return _problem(
             request,
@@ -509,7 +518,8 @@ async def upload_file(
                 file_format=sniff_format(bytes(prefix)),
                 stream=content,
             )
-    except (BatchVersionConflict, IngestionFailure, ObjectStoreUnavailable) as exc:
+    except (BatchVersionConflict, IngestionFailure, ObjectStoreUnavailable, PurgeRefused) as exc:
+        # PurgeRefused: an older removed copy of the same bytes could not be purged yet.
         return _handle_ingestion_error(exc, request)
     payload = {
         "file_id": receipt.file_id,
@@ -708,12 +718,32 @@ def save_csv_column_mapping(
     return DecimalJSONResponse(status_code=202, content=result)
 
 
+@router.get("/files/{file_id}/delete-impact", tags=["Ingestion"])
+@requires("files.upload")
+def file_delete_impact(file_id: UUID, request: Request) -> Response:
+    """What deleting the file would permanently remove. Changes nothing."""
+
+    try:
+        result = _service(request).delete_impact(_actor(request), file_id)
+    except IngestionFailure as exc:
+        return _handle_ingestion_error(exc, request)
+    return DecimalJSONResponse(content=result)
+
+
 @router.delete("/files/{file_id}", status_code=204, tags=["Ingestion"])
 @requires("files.upload")
-def delete_file(file_id: UUID, request: Request) -> Response:
+def delete_file(
+    file_id: UUID,
+    request: Request,
+    confirm_dependents: bool = Query(default=False),
+) -> Response:
+    """Permanently delete the file and everything read from it (D129)."""
+
     try:
-        _service(request).soft_delete(_actor(request), file_id)
-    except (BatchVersionConflict, IngestionFailure, ObjectStoreUnavailable) as exc:
+        _service(request).remove_file(
+            _actor(request), file_id, confirm_dependents=confirm_dependents
+        )
+    except (BatchVersionConflict, IngestionFailure, ObjectStoreUnavailable, PurgeRefused) as exc:
         return _handle_ingestion_error(exc, request)
     return Response(status_code=204)
 

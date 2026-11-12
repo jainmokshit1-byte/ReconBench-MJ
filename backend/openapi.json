@@ -8146,6 +8146,7 @@
     },
     "/api/v1/files/{file_id}": {
       "delete": {
+        "description": "Permanently delete the file and everything read from it (D129).",
         "operationId": "delete_file_api_v1_files__file_id__delete",
         "parameters": [
           {
@@ -8156,6 +8157,16 @@
               "format": "uuid",
               "title": "File Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "confirm_dependents",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Confirm Dependents",
+              "type": "boolean"
             }
           }
         ],
@@ -8453,6 +8464,49 @@
           }
         },
         "summary": "File Content Link",
+        "tags": [
+          "API v1",
+          "Ingestion"
+        ]
+      }
+    },
+    "/api/v1/files/{file_id}/delete-impact": {
+      "get": {
+        "description": "What deleting the file would permanently remove. Changes nothing.",
+        "operationId": "file_delete_impact_api_v1_files__file_id__delete_impact_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "File Delete Impact",
         "tags": [
           "API v1",
           "Ingestion"

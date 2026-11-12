@@ -1,9 +1,8 @@
 """Integration tests for KI-013: re-uploading a withdrawn document.
 
 Verifies:
-1. Upload -> remove -> re-upload of identical bytes revives the previous document.
-2. Upload -> remove repeated 3+ times, then upload again: reuses the most recently
-   withdrawn copy, revives it, leaves older copies withdrawn, and does not fail with duplicate key.
+1. Upload -> remove -> re-upload of identical bytes is a new file and a new document (D129).
+2. A copy removed before permanent delete (b21) is purged on re-upload, then read anew.
 3. A collision-key owner that is withdrawn is revived, not duplicated.
 4. An active document already holding the collision key marks the file failed with
    DOCUMENT_COLLISION_ACTIVE rather than crashing with an IntegrityError.
@@ -39,7 +38,7 @@ from reconbench_app.settings import Settings
 from reconbench_app.storage import LocalObjectStore
 from reconbench_core.parsers.csv import parse_csv
 from reconbench_core.parsers.types import ParserHints
-from reconbench_core.schema import DocType, Document, ExtractionMethod, FileFormat, UploadZone
+from reconbench_core.schema import DocType, Document, FileFormat, UploadZone
 from sqlalchemy.engine import Engine
 from tests.integration.test_phase4_task_411_413 import (
     _grn_csv,
@@ -96,188 +95,77 @@ def _parsed_grn(content: bytes) -> Document:
     return parse_csv(content, hints).documents[0]
 
 
-def test_reupload_after_single_removal_revives_document(
+def test_reupload_after_removal_is_a_new_file_and_a_new_document(
     scratch_engine: Engine, tmp_path: Any
 ) -> None:
-    """1. Upload -> remove -> upload the same bytes succeeds and revives the earlier document."""
+    """1. Upload -> remove -> upload the same bytes: nothing old is reused (D129)."""
     actor, ingestion, batch_id = _setup(scratch_engine, "single-revive", tmp_path)
     content = _grn_csv("SYN-GRN-101", date(2026, 11, 1), "SYN-PO-101")
 
-    # 1. First upload creates one active document.
     file_id = _upload_grn(ingestion, actor, batch_id, "grn-101.csv", content, 100)
     doc_table = metadata.tables["document"]
     with scratch_engine.connect() as conn:
-        docs = (
-            conn.execute(
-                sa.select(doc_table.c.id, doc_table.c.withdrawn_at).where(
-                    doc_table.c.workspace_id == actor.workspace_id
-                )
-            )
-            .mappings()
-            .all()
-        )
-    assert len(docs) == 1
-    assert docs[0]["withdrawn_at"] is None
-    original_doc_id = docs[0]["id"]
+        [original_doc_id] = conn.scalars(
+            sa.select(doc_table.c.id).where(doc_table.c.workspace_id == actor.workspace_id)
+        ).all()
 
-    # 2. Remove the file: document becomes withdrawn.
-    ingestion.soft_delete(actor, file_id)
+    # Removing the file deletes its document for good.
+    ingestion.remove_file(actor, file_id)
     with scratch_engine.connect() as conn:
-        doc = conn.execute(
-            sa.select(doc_table.c.withdrawn_at).where(doc_table.c.id == original_doc_id)
-        ).scalar_one()
-    assert doc is not None
+        assert (
+            conn.scalar(sa.select(doc_table.c.id).where(doc_table.c.id == original_doc_id)) is None
+        )
 
-    # 3. Re-upload the same bytes: reactivates file, revives existing document.
     file_id_again = _upload_grn(ingestion, actor, batch_id, "grn-101.csv", content, 200)
-    assert file_id_again == file_id
-
+    assert file_id_again != file_id
     with scratch_engine.connect() as conn:
-        active_docs = (
-            conn.execute(
-                sa.select(doc_table.c.id, doc_table.c.withdrawn_at).where(
-                    doc_table.c.workspace_id == actor.workspace_id,
-                    doc_table.c.withdrawn_at.is_(None),
-                )
+        docs = conn.execute(
+            sa.select(doc_table.c.id, doc_table.c.withdrawn_at).where(
+                doc_table.c.workspace_id == actor.workspace_id
             )
-            .mappings()
-            .all()
-        )
-    assert len(active_docs) == 1
-    assert active_docs[0]["id"] == original_doc_id
-    assert active_docs[0]["withdrawn_at"] is None
+        ).all()
+    assert len(docs) == 1
+    assert docs[0].id != original_doc_id and docs[0].withdrawn_at is None
 
 
-def test_reupload_after_repeated_removals_reuses_most_recent_withdrawn(
+def test_a_copy_removed_before_permanent_delete_is_purged_on_reupload(
     scratch_engine: Engine, tmp_path: Any
 ) -> None:
-    """2. Upload -> remove repeated with multiple withdrawn copies sharing file identity succeeds.
-
-    This reproduces the live bug where 4 withdrawn copies exist. Exactly one active
-    document is revived (the most recently withdrawn), older withdrawn copies stay
-    withdrawn, and 0 duplicate documents are created.
-    """
+    """2. A file removed before b21 (status removed, rows kept) is purged, then read anew."""
     actor, ingestion, batch_id = _setup(scratch_engine, "multi-withdrawn", tmp_path)
     content = _grn_csv("SYN-GRN-202", date(2026, 11, 1), "SYN-PO-202")
-    file_sha = hashlib.sha256(content).hexdigest()
-
-    # 1. Upload once and remove to get the reactivated file and first withdrawn document.
     file_id = _upload_grn(ingestion, actor, batch_id, "grn-202.csv", content, 100)
-    ingestion.soft_delete(actor, file_id)
 
     doc_table = metadata.tables["document"]
-    version_table = metadata.tables["document_version"]
-    identity_table = metadata.tables["document_identity"]
-
-    with scratch_engine.connect() as conn:
-        first_doc = (
-            conn.execute(
-                sa.select(doc_table.c.id, identity_table.c.source_locator)
-                .join(version_table, version_table.c.document_id == doc_table.c.id)
-                .join(identity_table, identity_table.c.document_version_id == version_table.c.id)
-                .where(doc_table.c.workspace_id == actor.workspace_id)
-            )
-            .mappings()
-            .first()
-        )
-    assert first_doc is not None
-    first_doc_id = first_doc["id"]
-    source_locator = first_doc["source_locator"]
-
-    # Make first_doc an older withdrawn copy so candidate 2 is strictly the newest.
+    source_table = metadata.tables["source_file"]
     with scratch_engine.begin() as conn:
+        [old_doc_id] = conn.scalars(
+            sa.select(doc_table.c.id).where(doc_table.c.workspace_id == actor.workspace_id)
+        ).all()
+        # What the old soft delete left behind.
+        conn.execute(
+            sa.update(source_table)
+            .where(source_table.c.id == file_id)
+            .values(status="removed", removed_at=datetime(2026, 11, 1, tzinfo=UTC))
+        )
         conn.execute(
             sa.update(doc_table)
-            .where(doc_table.c.id == first_doc_id)
-            .values(withdrawn_at=datetime(2026, 10, 1, 0, 0, tzinfo=UTC))
+            .where(doc_table.c.id == old_doc_id)
+            .values(withdrawn_at=datetime(2026, 11, 1, tzinfo=UTC), current_version_id=None)
         )
 
-    # 2. Simulate 3 additional earlier withdrawn copies sharing the file's identity,
-    # as existed in the live incident.
-    withdrawn_timestamps = [
-        datetime(2026, 10, 15, 10, 0, tzinfo=UTC),
-        datetime(2026, 10, 20, 12, 0, tzinfo=UTC),
-        datetime(2026, 11, 1, 18, 0, tzinfo=UTC),  # Most recently withdrawn
-    ]
-    withdrawn_doc_ids: list[UUID] = []
-
-    with scratch_engine.begin() as conn:
-        for i, ts in enumerate(withdrawn_timestamps):
-            cand_doc_id = new_id()
-            cand_ver_id = new_id()
-            cand_natural_key = hashlib.sha256(
-                f"synthetic_withdrawn_cand_{i}_{cand_doc_id.hex}".encode()
-            ).hexdigest()
-            conn.execute(
-                sa.insert(doc_table).values(
-                    id=cand_doc_id,
-                    workspace_id=actor.workspace_id,
-                    doc_type="grn",
-                    natural_key=cand_natural_key,
-                    batch_id=batch_id,
-                    doc_no=f"SYN-GRN-202-{i}",
-                    withdrawn_at=ts,
-                )
-            )
-            conn.execute(
-                sa.insert(version_table).values(
-                    id=cand_ver_id,
-                    workspace_id=actor.workspace_id,
-                    document_id=cand_doc_id,
-                    seq=1,
-                    content_hash=hashlib.sha256(
-                        f"cand_hash_{i}_{cand_doc_id.hex}".encode()
-                    ).hexdigest(),
-                    extraction_method=ExtractionMethod.CSV_MAPPING.value,
-                    reading_method="rules",
-                    needs_verification=False,
-                    source_file_id=file_id,
-                    parser_version=PARSER_VERSION,
-                    created_by=actor.actor_id,
-                )
-            )
-            conn.execute(
-                sa.insert(identity_table).values(
-                    workspace_id=actor.workspace_id,
-                    document_version_id=cand_ver_id,
-                    source_sha256=file_sha,
-                    source_locator=source_locator,
-                    page_hashes=[],
-                )
-            )
-            withdrawn_doc_ids.append(cand_doc_id)
-
-    # Total 4 withdrawn candidate documents now share this file's identity.
-    most_recently_withdrawn_id = withdrawn_doc_ids[-1]
-
-    # 3. Re-upload the exact same file.
     file_id_again = _upload_grn(ingestion, actor, batch_id, "grn-202.csv", content, 300)
-    assert file_id_again == file_id
 
-    # 4. Assert: Exactly ONE document is now active in the workspace.
+    assert file_id_again != file_id
     with scratch_engine.connect() as conn:
-        all_docs = (
-            conn.execute(
-                sa.select(doc_table.c.id, doc_table.c.withdrawn_at).where(
-                    doc_table.c.workspace_id == actor.workspace_id
-                )
+        assert conn.scalar(sa.select(source_table.c.id).where(source_table.c.id == file_id)) is None
+        docs = conn.execute(
+            sa.select(doc_table.c.id, doc_table.c.withdrawn_at).where(
+                doc_table.c.workspace_id == actor.workspace_id
             )
-            .mappings()
-            .all()
-        )
-
-    active_docs = [d for d in all_docs if d["withdrawn_at"] is None]
-    withdrawn_docs = [d for d in all_docs if d["withdrawn_at"] is not None]
-
-    assert len(active_docs) == 1
-    # It must be the most recently withdrawn copy!
-    assert active_docs[0]["id"] == most_recently_withdrawn_id
-    # Total count is 4: no 5th duplicate was created.
-    assert len(all_docs) == 4
-    assert len(withdrawn_docs) == 3
-    # The older copies stay withdrawn.
-    older_ids = {first_doc_id, withdrawn_doc_ids[0], withdrawn_doc_ids[1]}
-    assert {d["id"] for d in withdrawn_docs} == older_ids
+        ).all()
+    assert len(docs) == 1
+    assert docs[0].id != old_doc_id and docs[0].withdrawn_at is None
 
 
 def test_withdrawn_collision_key_owner_is_revived_not_duplicated(

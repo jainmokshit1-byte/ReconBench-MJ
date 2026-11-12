@@ -1980,13 +1980,23 @@ def test_csv_upload_is_queued_parsed_and_duplicate_upload_is_idempotent(
                 == 1
             )
 
-        deleted = client.delete(
+        # The file is in exports, so the delete asks first and changes nothing (D129).
+        impact = client.get(f"/api/v1/files/{file_id}/delete-impact")
+        assert impact.status_code == 200 and impact.json()["needs_confirmation"] is True
+        refused = client.delete(
             f"/api/v1/files/{file_id}", headers={"X-CSRF-Token": "synthetic-csrf"}
         )
-        assert deleted.status_code == 204
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "delete_needs_confirmation"
+        assert client.get(f"/api/v1/documents/{document_id}").status_code == 200
+        deleted = client.delete(
+            f"/api/v1/files/{file_id}?confirm_dependents=true",
+            headers={"X-CSRF-Token": "synthetic-csrf"},
+        )
+        assert deleted.status_code == 204, deleted.text
         assert client.get(f"/api/v1/documents/{document_id}").status_code == 404
 
-        reactivated = client.post(
+        uploaded_again = client.post(
             f"/api/v1/files?batch_id={batch_id}&zone=invoice",
             content=_CSV,
             headers={
@@ -1995,17 +2005,20 @@ def test_csv_upload_is_queued_parsed_and_duplicate_upload_is_idempotent(
                 "X-CSRF-Token": "synthetic-csrf",
             },
         )
-        assert reactivated.status_code == 201, reactivated.text
-        assert reactivated.json()["reactivated"] is True
-        assert reactivated.json()["file_id"] == str(file_id)
+        assert uploaded_again.status_code == 201, uploaded_again.text
+        assert uploaded_again.json()["reactivated"] is False
+        new_file_id = UUID(uploaded_again.json()["file_id"])
+        assert new_file_id != file_id
         process = client.post(
             f"/api/v1/batches/{batch_id}/process",
             headers={"X-CSRF-Token": "synthetic-csrf"},
         )
         assert process.status_code == 202, process.text
-        service.ingest_file(file_id, job_id=3)
-        service.parse_file(file_id, job_id=4)
-        assert client.get(f"/api/v1/documents/{document_id}").status_code == 200
+        service.ingest_file(new_file_id, job_id=3)
+        service.parse_file(new_file_id, job_id=4)
+        # Read anew: the old document stays gone, the same bytes made a new one.
+        assert client.get(f"/api/v1/documents/{document_id}").status_code == 404
+        assert client.get(f"/api/v1/documents?batch_id={batch_id}").status_code == 200
 
         suggested_batch_response = client.post(
             "/api/v1/batches",

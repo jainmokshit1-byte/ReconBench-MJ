@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from procrastinate.manager import JobManager
 from procrastinate.retry import RetryDecision, RetryStrategy
 from sqlalchemy.engine import Connection, Engine, make_url
 
+from reconbench_app import purge
 from reconbench_app.ai.consensus import ConsensusService
 from reconbench_app.ai.enqueue import AiHookEnqueuer
 from reconbench_app.ai.limits import load_limits
@@ -87,7 +89,7 @@ class ProcrastinateJobQueue(QueuePort):
         task_name: str,
         *,
         connection: Connection,
-        task_kwargs: dict[str, str],
+        task_kwargs: Mapping[str, str | list[str]],
         queueing_lock: str | None = None,
         priority: int | None = None,
     ) -> int:
@@ -158,6 +160,13 @@ class ProcrastinateJobQueue(QueuePort):
             connection=connection,
             task_kwargs={"workspace_id": str(workspace_id)},
             queueing_lock=f"drain_dirty_scopes:{workspace_id}",
+        )
+
+    def enqueue_purge_objects(self, *, object_keys: list[str], connection: Connection) -> int:
+        """Retry deleting stored objects of a purged file (D129)."""
+
+        return self._defer(
+            "purge_objects", connection=connection, task_kwargs={"object_keys": object_keys}
         )
 
     def enqueue_vendor_rematch(self, *, workspace_id: UUID, connection: Connection) -> int:
@@ -509,6 +518,16 @@ def register_ingestion_tasks(
         po_document_id: str,
     ) -> None:
         del context
+        document = metadata.tables["document"]
+        with engine.connect() as connection:
+            exists = connection.scalar(
+                sa.select(document.c.id).where(
+                    document.c.workspace_id == UUID(workspace_id),
+                    document.c.id == UUID(po_document_id),
+                )
+            )
+        if exists is None:
+            return  # the PO was deleted after this job was queued (D129): nothing to rebuild
         ledger_service.rebuild_po(UUID(workspace_id), UUID(po_document_id))
 
     @task_app.task(
@@ -561,6 +580,18 @@ def register_ingestion_tasks(
         del context
         export_service.build_export(UUID(export_id))
 
+    @task_app.task(
+        name="reconbench.purge_objects",
+        queue="exports",
+        retry=_INFRASTRUCTURE_RETRY,
+        pass_context=True,
+    )
+    def purge_objects(context: JobContext, object_keys: list[str]) -> None:
+        del context
+        failed = purge.delete_objects(service.object_store.delete, object_keys, attempts=1)
+        if failed:
+            raise OSError(f"{len(failed)} stored objects could not be deleted")
+
     task_registry.update(
         {
             "ingest_file": ingest_file,
@@ -574,6 +605,7 @@ def register_ingestion_tasks(
             "drain_dirty_scopes": drain_dirty_scopes,
             "evaluate_cases": evaluate_cases,
             "build_export": build_export,
+            "purge_objects": purge_objects,
             **register_ai_task_declarations(task_app),
         }
     )
