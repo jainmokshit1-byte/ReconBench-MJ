@@ -1,7 +1,8 @@
 # Plan: "Parsed" shown too early, and verify-by-match (13 Nov 2026, revision 2)
 
 Status: APPROVED 13 Nov 2026 (D-013). Phase 1 (steps 1-3, the reading stage) is implemented and
-tested, not deployed. Phase 2 (step 4 onward) waits for the owner's go. Base `a23e0d7`, engine 0.1.19.
+tested, not deployed. Phase 2a (step 4, the engine rule, default off, engine 0.1.20) is implemented and tested, not
+deployed. Step 5 onward (measurement, switch-on) waits for the owner's go. Base `a23e0d7`, engine 0.1.19.
 Evidence: code read this session (paths cited). Nothing was run; the stack on this machine is
 the live one, so nothing was reproduced there. Frequencies come from
 `docs/claude/baseline-measurement-20261113.md` (live, 30 days, 8 scanned invoices: small sample).
