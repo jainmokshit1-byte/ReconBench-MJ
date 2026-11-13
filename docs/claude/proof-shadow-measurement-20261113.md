@@ -1,0 +1,87 @@
+# Verify-by-match: silent measurement on live (13 Nov 2026)
+
+Measurement only (plan step P2-b, decision D-013). The live database was read through
+connections the server itself marks read-only; nothing was written, no model provider was
+called, and only counts were printed: no value, name, file name or id.
+
+Script: `scripts/proof_shadow_report.py` (tested by
+`backend/tests/integration/test_proof_shadow_report.py`). Engine 0.1.20, commit `5ddbca1`.
+
+How it was run (one-off container, new code mounted read-only, the app's own connection):
+
+```
+docker run --rm --network reconbench_default -e RB_DATABASE_URL=<the worker's own value> \
+  -e PYTHONPATH=/app/backend -v <repo>/backend/reconbench_core:/app/backend/reconbench_core:ro \
+  -v <repo>/backend/reconbench_app:/app/backend/reconbench_app:ro -v <repo>/scripts:/app/scripts:ro \
+  reconbench-worker /app/backend/.venv/bin/python /app/scripts/proof_shadow_report.py --run-date 2026-11-13
+```
+
+## What was compared
+
+- **Before a person:** each invoice's original AI reading, with every person's verification
+  ignored and its PO links put back to "suggested", rule ON.
+- **After people:** the documents as they are now, rule OFF. This is the truth.
+- "Would be wrong" = proved before a person, but a person later changed a payment value or
+  the case did not end Matched.
+
+## Result
+
+| item | count |
+|---|---|
+| invoices ready now (all readers) | 11 |
+| invoices read by AI | 7 |
+| would go straight through (proved, no person) | **0** |
+| would be wrong | **0** |
+| not proved (a person still checks, as today) | 7 |
+| of the 7, ended Matched after people verified | 3 |
+| of those 3, a person changed no payment value | 0 |
+| proved if only the PO link is confirmed by a person | 0 |
+
+Final status of the 7: 3 matched, 2 unlinked, 1 exception, 1 needs_review.
+
+### What stopped the rule (number of invoices; one invoice can have several)
+
+| gap | invoices |
+|---|---|
+| a line has no PO line | 3 |
+| the PO link needs a person (handwritten, content or below the threshold) | 3 |
+| invoice number rests on one unchecked reading | 2 |
+| grand total rests on one unchecked reading | 2 |
+| PO number is not a printed reference both readers read | 2 |
+| a line has another open check | 2 |
+| a line's item match is not sure | 2 |
+| no PO link at all | 2 |
+| amount is not quantity x PO rate | 1 |
+| a line has no quantity, amount or PO rate | 1 |
+| the invoice's own sums do not close (taxable, grand total, tax, total vs expected) | 1 each |
+| the readers disagree (CGST, SGST, a line quantity) | 1 each |
+
+Gaps per invoice: 2 gaps on 3 invoices, 4 on 2, 5 on 1, 10 on 1.
+
+### The three invoices that ended Matched
+
+| invoice | what stopped the rule |
+|---|---|
+| A | invoice number read by one reader only + PO number not a printed reference both readers read |
+| B | invoice number read by one reader only + PO link needs a person + item match not sure + an open line check |
+| C | grand total read by one reader only + PO link needs a person + a line without quantity/rate + readers disagree on a line quantity |
+
+## Reading of the result
+
+- **Safe:** the rule proved nothing it should not have. 0 wrong on 7.
+- **No gain yet on these invoices:** 0 of 7 would have gone through, even with the PO link
+  confirmed by a person. In all three invoices that ended Matched, a person had changed a
+  payment-related value, so a person was needed.
+- **The blockers are reading and linking, not the review rules:**
+  1. the PO number is handwritten or was not read the same by both readers (5 of 7);
+  2. the invoice number or grand total was read by the AI only (4 of 7);
+  3. line reading: missing quantity or rate, unsure item match, sums that do not close.
+- **Sample:** 7 invoices. It shows where the rule stops, not how often it will fire on
+  cleaner invoices (printed PO number, values both readers read).
+
+## Not done / limits
+
+- The pre-person links are today's links set back to "suggested"; the links mapping would
+  have made before any person's change were not recomputed.
+- Invoices read by rules only (4) are not measured: they have no AI reading to prove.
+- No larger batch was run; no AI call was made.
