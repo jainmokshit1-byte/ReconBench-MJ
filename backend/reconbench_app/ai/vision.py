@@ -527,13 +527,70 @@ def page_prompts(
     return tuple(payloads)
 
 
-def merge_page_answers(output_texts: Sequence[str], *, pages: Sequence[int]) -> str:
+_BOXED_ITEMS = ("fields", "lines", "annotations", "unreadable")
+
+
+def _box(item: object) -> list[int] | None:
+    box = item.get("box_2d") if isinstance(item, Mapping) else None
+    if isinstance(box, list) and len(box) == 4 and all(type(v) is int for v in box):
+        return box
+    return None
+
+
+def _answered_x_first(answer: Mapping[str, Any]) -> bool:
+    """Whether one call's boxes came as ``[xmin, ymin, xmax, ymax]`` though asked as yx.
+
+    Printed values and table rows are wider than tall. Read as yx, an x-first answer
+    shows them tall and narrow. Only fields and lines vote (a stamp or a signature can
+    have any shape), and a clear majority is needed, so a page of small square values
+    keeps the order it was asked in.
+    """
+
+    sizes: list[tuple[int, int]] = []
+    for name in ("fields", "lines"):
+        items = answer.get(name)
+        for item in items if isinstance(items, list) else []:
+            box = _box(item)
+            if box is not None:
+                sizes.append((box[2] - box[0], box[3] - box[1]))
+    x_first = sum(1 for first, second in sizes if first >= 2 * second)
+    y_first = sum(1 for first, second in sizes if second >= 2 * first)
+    taller = sum(1 for first, second in sizes if first > second)
+    return len(sizes) >= 3 and x_first > y_first and (x_first >= 3 or taller * 2 > len(sizes))
+
+
+def _as_yx(answer: Any) -> tuple[Any, bool]:
+    """One call's answer with its boxes as ``[ymin, xmin, ymax, xmax]``, and whether it
+    had to be turned. The company model often answers x-first whatever the prompt asks."""
+
+    if not isinstance(answer, Mapping) or not _answered_x_first(answer):
+        return answer, False
+    turned = dict(answer)
+    for name in _BOXED_ITEMS:
+        items = answer.get(name)
+        if not isinstance(items, list):
+            continue
+        turned[name] = [
+            {**item, "box_2d": [box[1], box[0], box[3], box[2]]}
+            if (box := _box(item)) is not None
+            else item
+            for item in items
+        ]
+    return turned, True
+
+
+def merge_page_answers(
+    output_texts: Sequence[str], *, pages: Sequence[int], box_order: BoxOrder = "yx"
+) -> str:
     """The per-page answers as one ``vision.schema.v4`` answer (JSON text).
 
     Each answer's top level must parse on its own; items placed on a page other than
     the one sent are dropped by the core merge. The other items are merged as
     answered, so the parse of the merged answer is the one place a schema-breaking
     item is dropped and counted (D73).
+
+    Where the reader is asked for yx boxes, a page answered x-first is turned to yx
+    here, so the stored answer has one box order.
     """
 
     if len(output_texts) != len(pages):
@@ -541,6 +598,7 @@ def merge_page_answers(output_texts: Sequence[str], *, pages: Sequence[int]) -> 
             "invalid_output", "one answer per page is required", detail="page_count_mismatch"
         )
     answers = []
+    turned_pages = 0
     for page, text in zip(pages, output_texts, strict=True):
         try:
             parse_output(HOOK, text)
@@ -551,7 +609,13 @@ def merge_page_answers(output_texts: Sequence[str], *, pages: Sequence[int]) -> 
                 detail=exc.detail,
                 call_name=f"page {page}",
             ) from exc
-        answers.append((page, json.loads(text)))
+        answer, turned = (
+            _as_yx(json.loads(text)) if box_order == "yx" else (json.loads(text), False)
+        )
+        turned_pages += turned
+        answers.append((page, answer))
+    if turned_pages:
+        _LOGGER.info("vision_box_order turned_pages=%d of=%d", turned_pages, len(pages))
     merged = merge_page_readings(answers)
     if merged.dropped_off_page:
         _LOGGER.info("vision_page_merge dropped_off_page=%d", merged.dropped_off_page)
@@ -608,7 +672,7 @@ def merge_answers_with_band(
 
     if len(output_texts) != len(pages) + 1:
         raise InvalidOutput("invalid_output", "one answer per page and one band answer")
-    merged = json.loads(merge_page_answers(output_texts[:-1], pages=pages))
+    merged = json.loads(merge_page_answers(output_texts[:-1], pages=pages, box_order=box_order))
     try:
         parse_output(HOOK, output_texts[-1])
         band = json.loads(output_texts[-1])
