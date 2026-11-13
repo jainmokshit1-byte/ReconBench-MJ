@@ -2887,3 +2887,13 @@ vendor_name               8        0        2       10      80.0%         [0.490
 - **Rollback:** re-tag `:pre-b22` to `:latest` and `docker compose up -d api worker ai-worker`. No migration.
 - **Not verified:** the second reading with the real OCR engine; the web stage display in a browser.
 - **Next:** owner uploads new scans; then `scripts/proof_shadow_report.py` (read-only).
+
+## D131 - b23 live: AI boxes answered x-first are turned to yx (14 Nov 2026)
+- **Why:** on the first live scans after D130 the second reading disagreed 3 times of 3. A read-only replay with the same page render showed the cause: the company model is asked for boxes as `[ymin, xmin, ymax, xmax]` but mostly answers `[xmin, ymin, xmax, ymax]` (27 of 28 stored page answers), so the re-read cropped another part of the page. With the axes turned, 2 of the 3 re-reads agree.
+- **Change (c593d4f):** `reconbench_app/ai/vision.py:merge_page_answers` turns a page answer that clearly came x-first to yx (`_answered_x_first`, `_as_yx`). Fields and lines vote; at least 3 boxes; a page with no clear majority keeps the order asked for. Readers answering in one call (Gemini) and the header-band answer are not touched. No engine change, no migration, openapi unchanged.
+- **Tests:** offline 1829 passed, 22 skipped; AI integration files 81 passed on a throwaway postgres:16.15; `tests/unit/test_vision_box_order.py` (5).
+- **Owner decision (14 Nov):** "Deploy".
+- **Deploy:** pre-checks read-only (revision 0038, 0 jobs, 0 AI requests in flight, 0 files busy); backup `live-db-20261114-b23.dump` (4,393,824 bytes, 704 items listed) in the archive folder, no test restore; rollback tags `:pre-b23` on setup, api, worker, ai-worker; local tag `live-20261114-b23`; `docker compose up -d --no-deps api worker ai-worker`; `/readyz` 200; the fix present in all three; 0 log errors in the first 2 minutes; 0 AI calls by the deploy. The owner removed and uploaded files in the app right after the swap, so the document and AI request counts moved for that reason.
+- **Rollback:** re-tag `:pre-b23` to `:latest` and `docker compose up -d api worker ai-worker`.
+- **Applies to:** AI readings made after the deploy. Stored documents keep their old boxes.
+- **Not verified:** the fix on a real new reading; the header-band boxes; the highlight, the D42 crop re-checks and the mask check with the turned boxes.
