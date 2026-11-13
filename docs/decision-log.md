@@ -2872,3 +2872,18 @@ vendor_name               8        0        2       10      80.0%         [0.490
   - **Same as the rehearsal on the copy of live:** the numbers match.
   - **Still there:** 11 withdrawn documents belong to files that were not removed; the cleanup does not touch them. 40 objects in the bucket that no row names (39 under another workspace id, 1 export) are untouched, as planned.
   - **Next for the owner:** a new Reconciliation (old results of 10 of the files' neighbours were cleared), then decide about the 40 unreferenced objects. KI-013 removed.
+
+## D130 - b22 live: reading stage, verify-by-match rule (OFF), second reading (14 Nov 2026)
+- **Owner decision (14 Nov):** "deploy", so that new scans can show what the second reading changes. Plan and approval: `docs/claude/plan-status-and-approvals.md`, D-013 in `docs/claude/DECISIONS.md`.
+- **What went live:** commits 74d8d69 to e0c7bf0 (engine 0.1.19 to 0.1.21, no migration, openapi unchanged).
+  - Reading stage on the file list, documents list and document page.
+  - Verify-by-match rule in the engine, default OFF; no workspace can switch it on.
+  - Second reading of anchor values only the AI read; new AI readings only.
+- **Deploy:**
+  - pre-checks (read-only): revision 0038; 0 jobs waiting or running; 0 AI requests in flight; 513 documents, 82 AI requests;
+  - backup `live-db-20261114-b22.dump` (3,383,018 bytes, 704 items listed) plus roles in the archive folder; no test restore (no migration);
+  - rollback tags `:pre-b22` on setup, api, worker, ai-worker; local tag `live-20261114-b22`; not pushed;
+  - `docker compose up -d --no-deps api worker ai-worker`; `/readyz` 200; 0.1.21 and the new modules in all three; 0 log errors in the first 2 minutes; counters unchanged; 0 AI calls.
+- **Rollback:** re-tag `:pre-b22` to `:latest` and `docker compose up -d api worker ai-worker`. No migration.
+- **Not verified:** the second reading with the real OCR engine; the web stage display in a browser.
+- **Next:** owner uploads new scans; then `scripts/proof_shadow_report.py` (read-only).
