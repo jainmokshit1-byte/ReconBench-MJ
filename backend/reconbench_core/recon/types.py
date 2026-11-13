@@ -79,6 +79,9 @@ class ReconciliationConfig(FrozenModel):
     duplicate_suspect_days: int = Field(default=3, ge=0)
     duplicate_suspect_edit_distance: int = Field(default=2, ge=0)
     payable_rate_mode: Literal["pay_at_po_rate", "hold"] = "pay_at_po_rate"
+    # Verify-by-match (D-013): "on" lets an invoice whose reading is proved by its PO,
+    # GRN and own arithmetic match without a person's check of each value.
+    proof_by_match: Literal["off", "on"] = "off"
     date_order_level: Literal["fail", "warn"] = "fail"
     tax_rates: tuple[DecimalValue, ...] = (
         Decimal("5"),

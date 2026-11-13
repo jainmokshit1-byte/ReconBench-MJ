@@ -1,0 +1,467 @@
+"""Verify-by-match (D-013): an invoice read by AI may match without a person's check of
+each value only when its PO, its GRN and its own arithmetic prove the reading.
+
+Hard zeros: every test below that breaks one leg of the proof must leave the case out of
+Matched. The rule is off by default; with it off nothing changes. Synthetic documents.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from reconbench_core.extraction.merge import CROSS_CHECK_KEY
+from reconbench_core.recon import ReconciliationConfig, ReconciliationSnapshot, evaluate
+from reconbench_core.recon import engine as recon_engine
+from reconbench_core.recon.types import ReconciliationLink
+from reconbench_core.schema import (
+    CaseResult,
+    CaseStatus,
+    DocType,
+    Document,
+    FieldOrigin,
+    FieldSource,
+    FieldValue,
+    FieldVerification,
+    LinkLevel,
+    LinkMethod,
+    LinkState,
+    ReasonCode,
+)
+from tests.unit import test_phase4_reconciliation as recon_case
+
+_MATCHED = {CaseStatus.MATCHED, CaseStatus.MATCHED_FLAGS}
+_GSTIN = "27AAPFU0939F1ZV"
+_OTHER_GSTIN = "29AAGCB7383J1Z4"
+_ON = ReconciliationConfig(proof_by_match="on")
+_LIFTED = {
+    ReasonCode.AI_VALUE_UNVERIFIED,
+    ReasonCode.LOW_CONFIDENCE_DATA,
+    ReasonCode.LINK_INFERRED,
+}
+Change = Callable[[Document], Document]
+
+
+def _field(value: object, like: FieldValue[Any]) -> FieldValue[Any]:
+    return like.model_copy(update={"value": value})
+
+
+def _header(document: Document, **values: object) -> Document:
+    like = document.header.doc_no
+    header = document.header.model_copy(
+        update={
+            name: value if isinstance(value, FieldValue) or value is None else _field(value, like)
+            for name, value in values.items()
+        }
+    )
+    return document.model_copy(update={"header": header})
+
+
+def _line(document: Document, **values: object) -> Document:
+    [line] = document.lines
+    changed = line.model_copy(
+        update={
+            name: None if value is None else _field(value, getattr(line, name) or line.quantity)
+            for name, value in values.items()
+        }
+    )
+    return document.model_copy(update={"lines": (changed,)})
+
+
+def _each_value(
+    document: Document, change: Callable[[FieldValue[Any]], FieldValue[Any]]
+) -> Document:
+    header = document.header.model_copy(
+        update={
+            name: change(value)
+            for name in type(document.header).model_fields
+            if isinstance(value := getattr(document.header, name), FieldValue)
+        }
+    )
+    lines = tuple(
+        line.model_copy(
+            update={
+                name: change(value)
+                for name in type(line).model_fields
+                if isinstance(value := getattr(line, name), FieldValue)
+            }
+        )
+        for line in document.lines
+    )
+    return document.model_copy(update={"header": header, "lines": lines})
+
+
+def _read_by_ai(value: FieldValue[Any]) -> FieldValue[Any]:
+    # As the merge leaves an AI value: capped under the gate, no verification.
+    return value.model_copy(
+        update={
+            "origin": FieldOrigin.AI,
+            "source": FieldSource.AI,
+            "confidence": Decimal("0.69"),
+            "verification": FieldVerification.NONE,
+        }
+    )
+
+
+def _cross(document: Document, **outcomes: str) -> Document:
+    """Record how the OCR reading compared: ``agree`` for every value unless named."""
+
+    names = [
+        f"header:{name}"
+        for name in type(document.header).model_fields
+        if isinstance(getattr(document.header, name), FieldValue)
+    ]
+    names.extend(
+        f"line:{line.line_no}:{name}"
+        for line in document.lines
+        for name in type(line).model_fields
+        if isinstance(getattr(line, name), FieldValue)
+    )
+    checks = [
+        {"field": name, "outcome": outcomes.get(name.replace(":", "_"), "agree")} for name in names
+    ]
+    extras = {**document.header.extras, CROSS_CHECK_KEY: checks}
+    return document.model_copy(
+        update={"header": document.header.model_copy(update={"extras": extras})}
+    )
+
+
+def _ai_invoice(change: Change | None = None, **outcomes: str) -> Document:
+    """A scanned invoice read by AI whose every value the OCR reading agrees with."""
+
+    document = recon_case._document(recon_case._invoice_xml("INV-2201", 10), DocType.INVOICE)
+    document = _header(document, vendor_gstin=_GSTIN, po_refs=("PO-100",))
+    if change is not None:
+        document = change(document)
+    return _cross(_each_value(document, _read_by_ai), **outcomes)
+
+
+def _po(change: Change | None = None) -> Document:
+    document = recon_case._document(
+        recon_case._po_xml().replace("20260101", "20260115"), DocType.PO
+    )
+    document = _header(document, vendor_gstin=_GSTIN)
+    return change(document) if change is not None else document
+
+
+def _downgraded_link(
+    number: int, source: Any, target: Any, **changes: object
+) -> ReconciliationLink:
+    """The printed-reference link as mapping leaves it while AI values are unverified."""
+
+    values: dict[str, object] = {
+        "link_id": recon_case._id(number),
+        "from_document_id": source,
+        "to_document_id": target,
+        "method": LinkMethod.LABELED,
+        "state": LinkState.SUGGESTED,
+        "confidence": Decimal("0.99"),
+        "level": LinkLevel.HEADER,
+        **changes,
+    }
+    return ReconciliationLink(**values)  # type: ignore[arg-type]
+
+
+def _case(
+    invoice: Document,
+    *,
+    config: ReconciliationConfig = _ON,
+    po: Document | None = None,
+    grn_accepted: int | None = 10,
+    link: dict[str, object] | None = None,
+    extra_invoices: tuple[Document, ...] = (),
+    rejected: bool = False,
+) -> CaseResult:
+    po_record = recon_case._record(1, po or _po(), DocType.PO)
+    record = recon_case._record(3, invoice, DocType.INVOICE)
+    documents = [po_record, record]
+    links = [_downgraded_link(11, record.document_id, po_record.document_id, **(link or {}))]
+    if grn_accepted is not None:
+        grn_doc = recon_case._document(
+            recon_case._grn_xml(grn_accepted, accepted=grn_accepted), DocType.GRN
+        )
+        grn = recon_case._record(2, grn_doc, DocType.GRN)
+        documents.append(grn)
+        links.append(recon_case._link(10, grn.document_id, po_record.document_id))
+    for offset, other in enumerate(extra_invoices):
+        other_record = recon_case._record(20 + offset, other, DocType.INVOICE)
+        documents.append(other_record)
+        links.append(recon_case._link(30 + offset, other_record.document_id, po_record.document_id))
+    snapshot = ReconciliationSnapshot(
+        documents=tuple(documents),
+        links=tuple(links),
+        rejected_invoice_ids=frozenset({record.document_id}) if rejected else frozenset(),
+    )
+    results = evaluate(snapshot, config, date(2026, 2, 2))
+    [result] = [item for item in results if item.invoice_id == record.document_id]
+    return result
+
+
+def _gaps(result: CaseResult) -> list[str]:
+    return [gap for check in result.checks for gap in check.evidence.get("proof_gaps", [])]
+
+
+def _proved(result: CaseResult) -> bool:
+    return any(check.check_id == "s1.proved_by_match" for check in result.checks)
+
+
+def _assert_not_proved(result: CaseResult, gap: str | None = None) -> None:
+    assert result.status not in _MATCHED, result.status
+    assert not _proved(result)
+    if gap is not None:
+        assert any(gap in item for item in _gaps(result)), _gaps(result)
+
+
+# --- the rule is off by default, and off changes nothing ---------------------------
+
+
+def test_off_by_default_an_ai_invoice_still_needs_a_person() -> None:
+    assert ReconciliationConfig().proof_by_match == "off"
+    result = _case(_ai_invoice(), config=ReconciliationConfig())
+    assert result.status is CaseStatus.NEEDS_REVIEW
+    assert ReasonCode.AI_VALUE_UNVERIFIED in result.reason_codes
+    assert not _proved(result) and not _gaps(result)
+
+
+def test_on_changes_nothing_for_an_invoice_with_nothing_to_lift() -> None:
+    # Read by rules, verified link: Matched either way, and no proof check is added.
+    rules_read = _header(
+        recon_case._document(recon_case._invoice_xml("INV-2201", 10), DocType.INVOICE),
+        vendor_gstin=_GSTIN,
+        po_refs=("PO-100",),
+    )
+    auto = {"state": LinkState.AUTO}
+    off = _case(rules_read, config=ReconciliationConfig(), link=auto)
+    on = _case(rules_read, link=auto)
+    assert off.status is CaseStatus.MATCHED
+    assert on.model_dump(exclude={"rules_hash", "lines"}) == off.model_dump(
+        exclude={"rules_hash", "lines"}
+    )
+    assert [line.model_dump(exclude={"rules_hash"}) for line in on.lines] == [
+        line.model_dump(exclude={"rules_hash"}) for line in off.lines
+    ]
+
+
+def test_the_engine_reads_the_key_the_merge_writes() -> None:
+    assert recon_engine._CROSS_CHECK_KEY == CROSS_CHECK_KEY
+
+
+# --- the proof holds -----------------------------------------------------------------
+
+
+def test_an_ai_invoice_proved_by_po_grn_and_arithmetic_matches_without_a_person() -> None:
+    result = _case(_ai_invoice())
+
+    assert result.status is CaseStatus.MATCHED
+    assert all(line.status is CaseStatus.MATCHED for line in result.lines)
+    assert not _LIFTED & set(result.reason_codes)
+    # The audit record: what was lifted and which values no person checked (names only).
+    [proof] = [check for check in result.checks if check.check_id == "s1.proved_by_match"]
+    assert set(proof.evidence["lifted_checks"]) == {
+        "s1.ai_values_verified",
+        "s1.extraction_gate",
+        "s2.link_confidence",
+    }
+    assert "grand_total" in proof.evidence["ai_values"]
+    assert "line 1 quantity" in proof.evidence["ai_values"]
+
+
+def test_a_value_a_person_verified_stands_in_for_a_second_reading() -> None:
+    def verified_number(document: Document) -> Document:
+        number = document.header.doc_no
+        assert number is not None
+        return _header(
+            document, doc_no=number.model_copy(update={"verification": FieldVerification.USER})
+        )
+
+    # The OCR read no invoice number, but a person verified the AI's.
+    invoice = verified_number(_ai_invoice(header_doc_no="ai_only"))
+    assert _case(invoice).status is CaseStatus.MATCHED
+
+
+def test_a_link_a_person_confirmed_needs_no_printed_reference() -> None:
+    # The handwritten-number case after its one Confirm click (D-005).
+    invoice = _ai_invoice(lambda document: _header(document, po_refs=None))
+    confirmed = {"state": LinkState.CONFIRMED, "confidence": Decimal("0.60")}
+    assert _case(invoice, link=confirmed).status is CaseStatus.MATCHED
+
+
+# --- hard zeros: one broken leg, no match ---------------------------------------------
+
+
+def test_a_misread_quantity_does_not_match() -> None:
+    _assert_not_proved(_case(_ai_invoice(lambda document: _line(document, quantity=Decimal("9")))))
+
+
+def test_a_quantity_and_amount_misread_together_do_not_match() -> None:
+    # 8 x 48000 = 384000 closes the line, but not the invoice's printed totals.
+    invoice = _ai_invoice(
+        lambda document: _line(document, quantity=Decimal("8"), amount=Decimal("384000"))
+    )
+    _assert_not_proved(_case(invoice))
+
+
+def test_a_rate_that_is_not_the_po_rate_does_not_match() -> None:
+    # Every sum on the invoice closes at the lower rate; only the PO says it is wrong.
+    def cheaper(document: Document) -> Document:
+        document = _line(document, rate=Decimal("47000"), amount=Decimal("470000"))
+        return _header(
+            document,
+            taxable_total=Decimal("470000"),
+            igst=Decimal("84600"),
+            grand_total=Decimal("554600"),
+        )
+
+    _assert_not_proved(_case(_ai_invoice(cheaper)), "amount is not quantity x PO rate")
+
+
+def test_a_higher_rate_does_not_match() -> None:
+    def dearer(document: Document) -> Document:
+        document = _line(document, rate=Decimal("49000"), amount=Decimal("490000"))
+        return _header(
+            document,
+            taxable_total=Decimal("490000"),
+            igst=Decimal("88200"),
+            grand_total=Decimal("578200"),
+        )
+
+    _assert_not_proved(_case(_ai_invoice(dearer)))
+
+
+def test_a_grand_total_that_does_not_close_does_not_match() -> None:
+    invoice = _ai_invoice(lambda document: _header(document, grand_total=Decimal("566900")))
+    _assert_not_proved(_case(invoice))
+
+
+@pytest.mark.parametrize("outcome", ["disagree", "ai_only"])
+@pytest.mark.parametrize(
+    "anchor", ["header_doc_no", "header_doc_date", "header_vendor_gstin", "header_grand_total"]
+)
+def test_an_anchor_only_the_ai_read_does_not_match(anchor: str, outcome: str) -> None:
+    result = _case(_ai_invoice(**{anchor: outcome}))
+    _assert_not_proved(result, "rests on one unchecked reading")
+
+
+@pytest.mark.parametrize(
+    "value", ["header_taxable_total", "header_igst", "line_1_quantity", "line_1_amount"]
+)
+def test_a_payment_value_the_readers_disagree_on_does_not_match(value: str) -> None:
+    _assert_not_proved(_case(_ai_invoice(**{value: "disagree"})), "the readers disagree on")
+
+
+def test_an_invalid_supplier_gstin_does_not_match() -> None:
+    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin="27AAPFU0939F1ZX"))
+    _assert_not_proved(_case(invoice))
+
+
+def test_a_missing_supplier_gstin_does_not_match() -> None:
+    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin=None))
+    _assert_not_proved(_case(invoice), "supplier GSTIN is missing or invalid")
+
+
+def test_a_po_of_another_supplier_gstin_does_not_match() -> None:
+    other_po = _po(lambda document: _header(document, vendor_gstin=_OTHER_GSTIN))
+    _assert_not_proved(_case(_ai_invoice(), po=other_po))
+
+
+def test_a_handwritten_only_reference_keeps_its_confirm_click() -> None:
+    # No printed PO number; the link is the handwritten suggestion (D-005).
+    invoice = _ai_invoice(lambda document: _header(document, po_refs=None))
+    handwritten = {"confidence": Decimal("0.60")}
+    _assert_not_proved(_case(invoice, link=handwritten), "link needs a person")
+
+
+def test_a_lower_auto_link_threshold_does_not_let_a_handwritten_link_through() -> None:
+    invoice = _ai_invoice(lambda document: _header(document, po_refs=None))
+    lenient = ReconciliationConfig(proof_by_match="on", link_auto_accept=Decimal("0.50"))
+    result = _case(invoice, config=lenient, link={"confidence": Decimal("0.60")})
+    _assert_not_proved(result, "not a printed reference both readers read")
+
+
+def test_a_printed_reference_to_another_po_does_not_match() -> None:
+    invoice = _ai_invoice(lambda document: _header(document, po_refs=("PO-999",)))
+    _assert_not_proved(_case(invoice), "not a printed reference both readers read")
+
+
+def test_a_po_reference_only_the_ai_read_does_not_match() -> None:
+    result = _case(_ai_invoice(header_po_refs="ai_only"))
+    _assert_not_proved(result, "not a printed reference both readers read")
+
+
+def test_a_content_only_link_never_matches_by_proof() -> None:
+    result = _case(_ai_invoice(), link={"method": LinkMethod.CONTENT})
+    _assert_not_proved(result, "link needs a person")
+
+
+def test_lines_the_ai_left_out_do_not_match() -> None:
+    def missing(document: Document) -> Document:
+        return document.model_copy(
+            update={"reason_codes": (*document.reason_codes, ReasonCode.AI_LINES_MISSING)}
+        )
+
+    _assert_not_proved(_case(_ai_invoice(missing)), "open check s1.ai_lines_read")
+
+
+def test_an_unreadable_scan_does_not_match() -> None:
+    def unreadable(document: Document) -> Document:
+        return document.model_copy(
+            update={"reason_codes": (*document.reason_codes, ReasonCode.NO_TEXT_LAYER)}
+        )
+
+    _assert_not_proved(_case(_ai_invoice(unreadable)))
+
+
+def test_a_duplicate_invoice_does_not_match() -> None:
+    earlier = _header(
+        recon_case._document(recon_case._invoice_xml("INV-2201", 10), DocType.INVOICE),
+        vendor_gstin=_GSTIN,
+        doc_date=date(2026, 1, 20),
+    )
+    result = _case(_ai_invoice(), extra_invoices=(earlier,))
+    assert result.status not in _MATCHED and not _proved(result)
+
+
+def test_goods_not_fully_received_do_not_match() -> None:
+    _assert_not_proved(_case(_ai_invoice(), grn_accepted=5))
+
+
+def test_no_grn_does_not_match() -> None:
+    _assert_not_proved(_case(_ai_invoice(), grn_accepted=None))
+
+
+def test_billing_more_than_ordered_does_not_match() -> None:
+    def twelve(document: Document) -> Document:
+        document = _line(document, quantity=Decimal("12"), amount=Decimal("576000"))
+        return _header(
+            document,
+            taxable_total=Decimal("576000"),
+            igst=Decimal("103680"),
+            grand_total=Decimal("679680"),
+        )
+
+    _assert_not_proved(_case(_ai_invoice(twelve)))
+
+
+def test_a_po_that_itself_needs_a_check_proves_nothing() -> None:
+    scanned_po = _each_value(_po(), _read_by_ai)
+    _assert_not_proved(_case(_ai_invoice(), po=scanned_po), "PO or GRN itself needs a check")
+
+
+def test_a_po_still_waiting_for_verification_proves_nothing() -> None:
+    # Read by OCR below the gate, not by AI: it is not independent evidence either.
+    unverified_po = _po().model_copy(update={"needs_verification": True})
+    result = _case(_ai_invoice(), po=unverified_po)
+    _assert_not_proved(result, "PO or GRN itself needs a check")
+
+
+def test_a_line_without_a_quantity_does_not_match() -> None:
+    invoice = _ai_invoice(lambda document: _line(document, quantity=None, rate=None))
+    _assert_not_proved(_case(invoice))
+
+
+def test_an_invoice_a_person_rejected_does_not_match() -> None:
+    result = _case(_ai_invoice(), rejected=True)
+    assert result.status not in _MATCHED

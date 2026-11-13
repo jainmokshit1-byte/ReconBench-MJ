@@ -217,6 +217,185 @@ def _unverified_ai_values(document: Document) -> tuple[str, ...]:
     )
 
 
+# Verify-by-match (D-013). The checks a full proof may lift: each asks a person to
+# look at a reading, and the proof is independent evidence that the reading is right.
+_PROOF_LIFTABLE = frozenset({"s1.ai_values_verified", "s1.extraction_gate", "s2.link_confidence"})
+_PROOF_LIFTED_REASONS = frozenset(
+    {ReasonCode.AI_VALUE_UNVERIFIED, ReasonCode.LOW_CONFIDENCE_DATA, ReasonCode.LINK_INFERRED}
+)
+# Values the PO and GRN cannot prove: each must not rest on one unchecked reading.
+_PROOF_ANCHORS = ("doc_no", "doc_date", "vendor_gstin", "grand_total")
+_PROOF_HEADER_VALUES = frozenset({"taxable_total", "cgst", "sgst", "igst"})
+_PROOF_LINE_VALUES = frozenset({"quantity", "rate", "amount"})
+# Rupees: paise rounding between quantity x PO rate and the printed line amount. Fixed,
+# not a workspace tolerance: widening a tolerance must never widen the proof.
+_PROOF_ROUNDING = Decimal("1")
+# The key the AI/OCR merge writes its comparisons under (extraction/merge.py
+# CROSS_CHECK_KEY); repeated here because recon may not import the parsers layer.
+_CROSS_CHECK_KEY = "cross_check"
+
+
+def _proof_liftable(check: CheckResult) -> bool:
+    """A review check that only asks a person to look at the invoice's own reading."""
+
+    if check.result is CheckOutcome.PASS or check.check_id not in _PROOF_LIFTABLE:
+        return False
+    # An unreadable scan has nothing to prove; a GRN's own link is not the invoice's.
+    return (
+        check.code is not ReasonCode.NO_TEXT_LAYER and check.evidence.get("document_type") != "grn"
+    )
+
+
+def _cross_checks(document: Document) -> dict[str, str]:
+    """How the AI and OCR readings of each value compared, named as ``_field_values``."""
+
+    outcomes: dict[str, str] = {}
+    raw = document.header.extras.get(_CROSS_CHECK_KEY)
+    for item in raw if isinstance(raw, list) else ():
+        if not isinstance(item, dict):
+            continue
+        field_name, outcome = item.get("field"), item.get("outcome")
+        if not isinstance(field_name, str) or not isinstance(outcome, str):
+            continue
+        scope, _, rest = field_name.partition(":")
+        if scope == "header":
+            outcomes[rest] = outcome
+        elif scope == "line":
+            line_no, _, name = rest.partition(":")
+            outcomes[f"line {line_no} {name}"] = outcome
+    return outcomes
+
+
+def _reading_confirmed(
+    name: str,
+    value: FieldValue[object] | None,
+    cross: dict[str, str],
+    gate: Decimal,
+) -> bool:
+    """The value does not rest on one unchecked reading: a person checked it, a second
+    reader read the same text, or the rules read it above the gate."""
+
+    if value is None or value.value in (None, "", ()):
+        return False
+    if _checked_by_a_person(value):
+        return True
+    if _read_by_ai(value):
+        return cross.get(name) == "agree"
+    return value.confidence is not None and value.confidence >= gate
+
+
+def _proof_gaps(
+    invoice: ReconciliationDocument,
+    invoice_works: list[_LineWork],
+    header_checks: list[CheckResult],
+    documents: dict[UUID, ReconciliationDocument],
+    config: ReconciliationConfig,
+) -> tuple[str, ...]:
+    """Why the invoice's reading is NOT proved by its PO, GRN and own arithmetic.
+
+    Empty only when every leg holds (D-013); one gap leaves the case exactly as it was.
+    The legs are positive evidence, never the absence of a failure: a check that did
+    not run proves nothing. Names only, never a value.
+    """
+
+    document = invoice.document
+    header = document.header
+    gaps: list[str] = []
+    if not isinstance(header, InvoiceHeader):
+        return ("not an invoice",)
+    if split_unconfirmed(document) or ReasonCode.NO_TEXT_LAYER in document.reason_codes:
+        gaps.append("the file is unreadable or its page split is not accepted")
+    # 1. Nothing else is open on the case: no failure, review, pending, warning or note.
+    for check in header_checks:
+        if check.result is not CheckOutcome.PASS and not _proof_liftable(check):
+            gaps.append(f"open check {check.check_id}")
+    # 2. The values the match cannot prove do not rest on one unchecked reading.
+    cross = _cross_checks(document)
+    values = dict(_field_values(document))
+    gate = config.extraction_gate
+    for name in _PROOF_ANCHORS:
+        if not _reading_confirmed(name, values.get(name), cross, gate):
+            gaps.append(f"{name} rests on one unchecked reading")
+    # 3. No payment value on which the two readers still disagree.
+    for name, value in values.items():
+        is_payment_value = name in _PROOF_HEADER_VALUES or (
+            name.startswith("line ") and name.rsplit(" ", 1)[-1] in _PROOF_LINE_VALUES
+        )
+        if is_payment_value and cross.get(name) == "disagree" and not _checked_by_a_person(value):
+            gaps.append(f"the readers disagree on {name}")
+    # 4. The invoice's own sums were checked and close: lines -> taxable -> grand total.
+    closed = {check.check_id for check in header_checks if check.result is CheckOutcome.PASS}
+    for check_id in ("s5.taxable_sum", "s5.grand_total"):
+        if check_id not in closed:
+            gaps.append(f"{check_id} did not run or did not close")
+    # 5. The supplier is one known vendor with a valid GSTIN.
+    gstin = _text(_value(header.vendor_gstin))
+    gstin_result = validate_gstin(gstin) if gstin else None
+    if gstin_result is None or not gstin_result.is_valid:
+        gaps.append("supplier GSTIN is missing or invalid")
+    if invoice.vendor_id is None:
+        gaps.append("vendor not resolved")
+    # 6. Every line is ordered, received and priced as the PO says.
+    printed_refs = {
+        canonicalize_document_number(str(ref)) for ref in (_value(header.po_refs) or ())
+    }
+    refs_confirmed = _reading_confirmed("po_refs", values.get("po_refs"), cross, gate)
+    if not invoice_works:
+        gaps.append("no lines")
+    for work in sorted(invoice_works, key=lambda item: item.line.line_no):
+        line = f"line {work.line.line_no}"
+        if work.po is None or work.po_line is None or work.link is None:
+            gaps.append(f"{line} has no PO line")
+            continue
+        if _value(work.line.line_type) is LineType.CHARGE:
+            gaps.append(f"{line} is a charge, not goods")
+        if work.alignment is None or work.alignment.state is not AlignmentState.ALIGNED:
+            gaps.append(f"{line} item match is not sure")
+        if any(check.result is not CheckOutcome.PASS for check in work.checks):
+            gaps.append(f"{line} has an open check")
+        if work.po.vendor_id is None or work.po.vendor_id != invoice.vendor_id:
+            gaps.append(f"{line} PO belongs to another vendor")
+        po_gstin = _text(_value(work.po.document.header.vendor_gstin))
+        if (
+            po_gstin
+            and gstin_result is not None
+            and validate_gstin(po_gstin).normalized != gstin_result.normalized
+        ):
+            gaps.append(f"{line} PO has another supplier GSTIN")
+        # The PO and GRN are the independent source: they must not need a check themselves.
+        sources = (work.po, *(documents[grn_id] for grn_id in sorted(work.grn_ids, key=str)))
+        if any(
+            source.document.needs_verification or _unverified_ai_values(source.document)
+            for source in sources
+        ):
+            gaps.append(f"{line} PO or GRN itself needs a check")
+        quantity = _line_qty(work.line)
+        amount = _line_amount(work.line)
+        if quantity is None or amount is None or work.po_rate is None or work.invoice_rate is None:
+            gaps.append(f"{line} has no quantity, amount or PO rate")
+        else:
+            # Fully inside what was ordered and accepted on GRNs (and not billed before).
+            if quantity <= _ZERO or work.eligible != quantity:
+                gaps.append(f"{line} quantity is not fully ordered and received")
+            # quantity x PO rate = the printed amount: ties quantity and amount together.
+            if abs(work.invoice_rate * quantity - work.po_rate * quantity) > _PROOF_ROUNDING:
+                gaps.append(f"{line} amount is not quantity x PO rate")
+        if work.link.state is not LinkState.CONFIRMED:
+            # Only a printed PO number both readers read may stand without a person;
+            # content, handwritten and fallback links keep their Confirm click (D-005).
+            if (
+                work.link.method is LinkMethod.CONTENT
+                or work.link.confidence < config.link_auto_accept
+            ):
+                gaps.append(f"{line} link needs a person")
+            elif (
+                not refs_confirmed
+                or canonicalize_document_number(_doc_no(work.po.document)) not in printed_refs
+            ):
+                gaps.append(f"{line} PO number is not a printed reference both readers read")
+    return tuple(gaps)
+
+
 def _duplicate_number_key(value: str) -> str:
     folded = value.upper().translate(_DUPLICATE_NUMBER_LOOKALIKE_FOLD)
     return canonicalize_document_number(folded)
@@ -2148,6 +2327,35 @@ def evaluate(
         header_checks = case_header_checks[invoice.document_id]
         reason_codes = list(case_reasons[invoice.document_id])
         confidence = gate_confidence[invoice.document_id]
+        # Verify-by-match (D-013): when every leg of the proof holds, the checks that only
+        # ask a person to look at the reading are lifted. One gap changes nothing.
+        proved = False
+        lifted = [check for check in header_checks if _proof_liftable(check)]
+        if config.proof_by_match == "on" and lifted:
+            gaps = _proof_gaps(invoice, invoice_works, header_checks, documents, config)
+            if gaps:
+                # Say why, on the first check that still asks for a person.
+                position = header_checks.index(lifted[0])
+                header_checks = list(header_checks)
+                header_checks[position] = lifted[0].model_copy(
+                    update={"evidence": {**lifted[0].evidence, "proof_gaps": list(gaps)}}
+                )
+            else:
+                proved = True
+                header_checks = [check for check in header_checks if check not in lifted]
+                header_checks.append(
+                    _make_check(
+                        "s1.proved_by_match",
+                        CheckOutcome.PASS,
+                        evidence={
+                            "message": "The reading is proved by the PO, the GRN and the "
+                            "invoice's own arithmetic; no person checked each value.",
+                            "lifted_checks": sorted({check.check_id for check in lifted}),
+                            "ai_values": list(unverified_ai[invoice.document_id]),
+                        },
+                    )
+                )
+                reason_codes = [code for code in reason_codes if code not in _PROOF_LIFTED_REASONS]
         line_results: list[LineResult] = []
         for work in sorted(invoice_works, key=lambda item: item.line.line_no):
             reasons = list(work.reasons)
@@ -2160,14 +2368,16 @@ def evaluate(
                 alignment_state = (
                     work.alignment.state if work.alignment else AlignmentState.NOT_ON_PO
                 )
-                low_confidence = (
-                    confidence is None
-                    or confidence < config.extraction_gate
-                    or bool(unverified_ai[invoice.document_id])
-                    or work.link is None
-                    or (
-                        work.link.state is not LinkState.CONFIRMED
-                        and work.link.confidence < config.link_auto_accept
+                low_confidence = work.link is None or (
+                    not proved
+                    and (
+                        confidence is None
+                        or confidence < config.extraction_gate
+                        or bool(unverified_ai[invoice.document_id])
+                        or (
+                            work.link.state is not LinkState.CONFIRMED
+                            and work.link.confidence < config.link_auto_accept
+                        )
                     )
                 )
                 line_status = _line_status(tuple(checks), low_confidence)

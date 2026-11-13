@@ -26,6 +26,7 @@ CHECK_REGISTRY = (
     # Version 2 (PD-2b): a value a person verified or corrected counts as certain.
     CheckDefinition("s1.extraction_gate", 2, "S1"),
     CheckDefinition("s1.po_open", 1, "S1"),
+    CheckDefinition("s1.proved_by_match", 1, "S1"),
     CheckDefinition("s1.suspected_duplicate", 1, "S1"),
     CheckDefinition("s1.vendor_resolved", 1, "S1"),
     CheckDefinition("s2.link_confidence", 1, "S2"),
