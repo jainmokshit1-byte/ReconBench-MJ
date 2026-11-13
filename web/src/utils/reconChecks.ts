@@ -63,6 +63,7 @@ const CHECK_NAMES: Record<string, string> = {
   "s1.exact_duplicate": "Duplicate invoice",
   "s1.suspected_duplicate": "Possible duplicate",
   "s1.ai_values_verified": "AI-read values verified",
+  "s1.proved_by_match": "Reading proved by PO and GRN match",
   "s1.ai_lines_read": "AI reading has all lines",
   "s1.extraction_gate": "Data quality",
   "s1.po_open": "PO open",
