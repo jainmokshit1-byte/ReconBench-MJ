@@ -43,7 +43,7 @@ Unit-level "working-verified" = offline suite passed this session; not proven on
 - Live test of 10 real invoices (1-2 Nov, records in work/live-test-20261101/): extraction (report 06) and Mapping (report 07) analysed; KI-010/KI-011 fixed and live (D118); Reconciliation analysis next.
 
 ## Next steps (max 5, highest value first)
-00. b22 is live (D130). Owner uploads new scans (PO and GRN in the app, printed PO numbers, clean scans, 10 or more); then re-run scripts/proof_shadow_report.py (read-only) to see how many now pass. Still open: handwritten PO numbers (D-005); switch-on of the rule is the owner's decision.
+00. Second measurement done (14 Nov, 17 AI-read invoices): 1 would go straight through, 0 wrong, 16 not proved; second reading asked 3 times, disagreed 3 times (cause unknown). Record: docs/claude/proof-shadow-measurement-20261113.md. Owner decides: look into the 3 second-reading disagreements and the "no PO line" gap (needs a look at real values, owner's go), or review the one proved invoice by hand first.
 0. b21 (D129): new Reconciliation; decide about the 40 unreferenced bucket objects; push to origin when the owner says.
 1. Owner's UI check of inv10 on Mapping (D118); then the Reconciliation analysis of the live test; write the step-10 record (b11, b12, root cause) and fix KI-006 when the owner picks it up.
 2. Exercise KI-008 end-to-end on beta once doc-4 reading succeeds.

@@ -41,6 +41,7 @@ from reconbench_core.recon import ReconciliationConfig, ReconciliationSnapshot, 
 from reconbench_core.schema import (
     CaseResult,
     CaseStatus,
+    CheckOutcome,
     DocType,
     Document,
     FieldOrigin,
@@ -63,6 +64,11 @@ _HEADER_VALUES = (
     "po_refs",
 )
 _LINE_VALUES = ("quantity", "rate", "amount")
+
+
+_WAITS_FOR_A_PERSON = frozenset(
+    {"s1.ai_values_verified", "s1.extraction_gate", "s2.link_confidence"}
+)
 
 
 def _read_only_engine(url: str) -> Engine:
@@ -212,6 +218,35 @@ def _gap_kind(gap: str) -> str:
     return re.sub(r"line \d+", "line N", gap)
 
 
+def _not_matched_label(
+    final_case: CaseResult | None, totals: dict[str, Counter[str]]
+) -> str:
+    """Why a proved invoice is not Matched today (rule off).
+
+    Where the only open checks are the ones the proof lifts, nobody has checked the
+    invoice yet: that is the click the rule saves, not a wrong result.
+    """
+
+    if final_case is None:
+        return "WOULD BE WRONG: the case did not end Matched"
+    checks = [
+        *final_case.checks,
+        *(c for line in final_case.lines for c in line.checks),
+    ]
+    open_ids = {
+        c.check_id
+        for c in checks
+        if c.result not in (CheckOutcome.PASS, CheckOutcome.INFO)
+    }
+    for check_id in open_ids:
+        totals.setdefault(
+            "open checks today on proved invoices not Matched", Counter()
+        )[check_id] += 1
+    if open_ids <= _WAITS_FOR_A_PERSON:
+        return "... proved, and today it only waits for a person's check"
+    return "WOULD BE WRONG: the case did not end Matched"
+
+
 def measure(engine: Engine, run_date: date) -> dict[str, Counter[str]]:
     totals: dict[str, Counter[str]] = {
         "invoices": Counter(),
@@ -298,7 +333,7 @@ def measure(engine: Engine, run_date: date) -> dict[str, Counter[str]]:
             if changed:
                 one_click["WOULD BE WRONG: a person later changed a payment value"] += 1
             if not ended_matched:
-                one_click["WOULD BE WRONG: the case did not end Matched"] += 1
+                one_click[_not_matched_label(final_case, {})] += 1
         for case in shadow_cases:
             if case.invoice_id not in before:
                 continue
@@ -322,7 +357,7 @@ def measure(engine: Engine, run_date: date) -> dict[str, Counter[str]]:
                 if changed:
                     count["WOULD BE WRONG: a person later changed a payment value"] += 1
                 if not ended_matched:
-                    count["WOULD BE WRONG: the case did not end Matched"] += 1
+                    count[_not_matched_label(final_case, totals)] += 1
                 if not changed and ended_matched:
                     count["... proved and right"] += 1
                 continue

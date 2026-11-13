@@ -85,3 +85,10 @@ Gaps per invoice: 2 gaps on 3 invoices, 4 on 2, 5 on 1, 10 on 1.
   have made before any person's change were not recomputed.
 - Invoices read by rules only (4) are not measured: they have no AI reading to prove.
 - No larger batch was run; no AI call was made.
+
+## Second run, 14 Nov 2026 (after b22, D130; read-only, counts only)
+- Since the deploy: 12 files parsed, 451 PO and 451 GRN documents, 10 invoices read by AI (14 company-server requests, all succeeded), 0 log errors.
+- All AI-read invoices now (17): 1 would go straight through, 16 not proved, 0 would be wrong. The one proved invoice is today stopped only by the three checks the proof lifts (`s1.ai_values_verified`, `s1.extraction_gate`, `s2.link_confidence`); nobody has checked it yet, so its values are not confirmed by a person.
+- Script fix: a proved invoice that only waits for those three checks was counted as "WOULD BE WRONG: the case did not end Matched". It is now counted as "proved, and today it only waits for a person's check"; the open checks are listed.
+- Second reading on the 10 new invoices: asked 3 times (invoice number 2, PO number 1), outcome `disagree` all 3 times, so it helped on none. Cause unknown: the crop text is not stored. The other anchors: date 10 of 10 and GSTIN 9 of 10 read the same by both readers; invoice number 7 same, 1 different; grand total 7 same, 3 different; PO number 1 same, 7 from OCR only (the AI gave none), 2 from the AI only.
+- Main gaps over the 16 (an invoice can have several): no PO line for an invoice line 11; invoice number on one reading 5; grand total on one reading 5; PO link missing or unsure 5 each; line link needs a person 4; totals do not close 3; readers disagree on a line quantity 3.
