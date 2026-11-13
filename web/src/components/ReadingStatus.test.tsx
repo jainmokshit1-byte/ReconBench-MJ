@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocumentDetails } from "../api/ingestion";
 import { ReadingChip, ReadingStatus } from "./ReadingStatus";
 import { readingFailureText } from "./readingFailure";
+import { elapsedText, isAiPending, isSlow, stageLabel } from "./readingStage";
 
 const retryReading = vi.fn();
 const readWithRules = vi.fn();
@@ -165,5 +166,50 @@ describe("ReadingChip (Task C)", () => {
       <ReadingChip document={null} />
     );
     expect(absentNull.innerHTML).toBe("");
+  });
+});
+describe("reading stage (P1)", () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+  it("names the stage the server sent and how long it has lasted", () => {
+    const { container: queued } = render(
+      <ReadingChip document={{ reading_state: "waiting", stage: "waiting_for_ai", stage_since: minutesAgo(3) }} />
+    );
+    expect(queued.textContent).toContain("Waiting for AI · 3 min");
+    cleanup();
+
+    const { container: reading } = render(
+      <ReadingChip document={{ reading_state: "waiting", stage: "reading_with_ai", stage_since: minutesAgo(0) }} />
+    );
+    expect(reading.textContent).toContain("Reading with AI · under a minute");
+  });
+
+  it("says the rules values are preliminary and flags a slow reading", () => {
+    render(<ReadingStatus details={details({ reading_state: "waiting", stage: "waiting_for_ai", stage_since: minutesAgo(12) })} csrfToken="csrf" onSaved={vi.fn()} />);
+    expect(screen.getByText("Waiting for AI · 12 min")).toBeTruthy();
+    expect(screen.getByText(/in the queue for the AI reader.*preliminary rules reading/)).toBeTruthy();
+    // A long queue is normal (one document at a time): no slow warning there.
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
+
+    render(<ReadingStatus details={details({ reading_state: "waiting", stage: "reading_with_ai", stage_since: minutesAgo(6) })} csrfToken="csrf" onSaved={vi.fn()} />);
+    expect(screen.getByText("Reading with AI · 6 min")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("taking longer than usual");
+    expect(screen.getByRole("button", { name: "Read with rules" })).toBeTruthy();
+  });
+
+  it("treats only a queued or running AI reading as pending", () => {
+    expect(isAiPending("waiting_for_ai")).toBe(true);
+    expect(isAiPending("reading_with_ai")).toBe(true);
+    for (const stage of ["ai_failed", "needs_review", "ready", null, undefined]) expect(isAiPending(stage)).toBe(false);
+    expect(stageLabel("ai_failed")).toBe("AI reading failed");
+    expect(stageLabel("something_new")).toBe("something new");
+    const now = Date.parse("2026-11-13T10:00:00Z");
+    expect(elapsedText(null, now)).toBeNull();
+    expect(elapsedText("not a time", now)).toBeNull();
+    expect(elapsedText("2026-11-13T09:55:30Z", now)).toBe("4 min");
+    expect(isSlow("reading_with_ai", "2026-11-13T09:54:00Z", now)).toBe(true);
+    expect(isSlow("reading_with_ai", "2026-11-13T09:56:00Z", now)).toBe(false);
+    expect(isSlow("waiting_for_ai", "2026-11-13T09:00:00Z", now)).toBe(false);
   });
 });

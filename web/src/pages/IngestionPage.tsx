@@ -43,6 +43,7 @@ import { AiSharingBanner } from "../components/AiSharingBanner";
 import { PageHeader } from "../components/PageHeader";
 import { CsvMappingDialog } from "../components/CsvMappingDialog";
 import { IngestionPreview } from "../components/IngestionPreview";
+import { elapsedText, isAiPending, stageClass, stageLabel, useNow } from "../components/readingStage";
 import { useAuth } from "../auth/useAuth";
 
 interface LocalUpload {
@@ -73,6 +74,8 @@ const ZONES: { id: UploadZone; title: string; description: string }[] = [
 ];
 const PROCESSING_STATUSES = new Set(["queued", "parsing", "staged"]);
 const TERMINAL_STATUSES = new Set(["parsed", "partial", "failed", "removed"]);
+// "parsed" only says the rules read the file: it is not done while its AI reading is pending.
+const isDone = (file: IngestionFile): boolean => TERMINAL_STATUSES.has(file.status) && !isAiPending(file.stage);
 
 function inputFiles(files: FileList | null): File[] {
   return Array.from(files ?? []);
@@ -233,6 +236,8 @@ function FileRow({
   const canRetry = file.retry_available === true || file.status === "failed" || file.status === "partial";
   const canMap = file.format === "csv" && file.error_code === "CSV_MAPPING_REQUIRED";
   const warning = warningCode(file);
+  const aiPending = isAiPending(file.stage);
+  const elapsed = elapsedText(file.stage_since, useNow(aiPending));
   return (
     <tr className={child ? "file-table-child-row" : ""}>
       <td>
@@ -244,7 +249,9 @@ function FileRow({
       <td><span className="file-type-label">{file.zone.toUpperCase()}</span></td>
       <td>{file.format.toUpperCase()}</td>
       <td>{formatBytes(file.size_bytes)}</td>
-      <td><span className={statusClass(file.status)}>{statusLabel(file.status)}</span></td>
+      <td>{file.stage
+        ? <span className={stageClass(file.stage)}>{stageLabel(file.stage)}{aiPending && elapsed ? ` · ${elapsed}` : ""}</span>
+        : <span className={statusClass(file.status)}>{statusLabel(file.status)}</span>}</td>
       <td>{file.docs_found}</td>
       <td>
         {warning ? <span className={`warning-chip${mismatch ? " warning-chip-alert" : ""}`} title={file.error_message ?? warning}>{warning.replaceAll("_", " ")}</span> : <span className="table-dash">—</span>}
@@ -512,9 +519,10 @@ export function IngestionPage() {
     if (file.format === "zip" && childrenByParent.has(file.id)) return false;
     return true;
   }), [childrenByParent, files]);
-  const doneCount = progressRows.filter((file) => TERMINAL_STATUSES.has(file.status)).length;
+  const doneCount = progressRows.filter(isDone).length;
   const progressPercent = progressRows.length ? Math.round((doneCount / progressRows.length) * 100) : 0;
   const isProcessing = files.some((file) => PROCESSING_STATUSES.has(file.status));
+  const aiReadingCount = progressRows.filter((file) => isAiPending(file.stage)).length;
 
   const addFiles = (zone: UploadZone, incoming: File[]) => {
     if (!incoming.length) return;
@@ -783,8 +791,9 @@ export function IngestionPage() {
               </table>
             </div>
             {isProcessing ? <div className="processing-banner"><LoaderCircle size={15} className="spin-icon" /> Worker is processing this batch. You may safely navigate to another page.</div> : null}
+            {!isProcessing && aiReadingCount > 0 ? <div className="processing-banner"><LoaderCircle size={15} className="spin-icon" /> The AI is still reading {aiReadingCount} scanned file{aiReadingCount === 1 ? "" : "s"}. Their values are preliminary until it finishes. You may safely navigate to another page.</div> : null}
           </section>
-          {progressRows.length > 0 && progressRows.every((file) => TERMINAL_STATUSES.has(file.status)) ? <SummaryPanel batchId={batchId} files={files} onPreview={openPreview} /> : null}
+          {progressRows.length > 0 && progressRows.every(isDone) ? <SummaryPanel batchId={batchId} files={files} onPreview={openPreview} /> : null}
         </>
       ) : (
         <section className="panel ingestion-empty-panel">

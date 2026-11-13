@@ -314,6 +314,35 @@ describe("Ingestion workflow screen", () => {
     expect(asked).toContain("GRN GRN-SYN-1");
   });
 
+  it("never shows a scanned file as finished while its AI reading is pending (P1)", async () => {
+    let stage: Partial<IngestionFile> = { stage: "waiting_for_ai", stage_since: new Date(Date.now() - 4 * 60_000).toISOString() };
+    installFetch((url, init) => {
+      const method = init.method ?? "GET";
+      if (url.pathname === "/api/v1/config") return jsonResponse(200, { body: { app: { ui: { poll_seconds: 1 }, limits: { max_file_mb: 25 } } } });
+      if (url.pathname === "/api/v1/batches" && method === "GET") return jsonResponse(200, [{ id: batchId, label: "Synthetic batch", version: 1 }]);
+      if (url.pathname === "/api/v1/files" && method === "GET") {
+        return jsonResponse(200, [makeFile(parsedId, { display_name: "scan.pdf", ...stage })], { ETag: `"${String(stage.stage)}"` });
+      }
+      if (url.pathname === "/api/v1/duplicate-holds") return jsonResponse(200, []);
+      throw new Error(`Unexpected request ${method} ${url.pathname}`);
+    });
+
+    renderPage();
+    // The rules read the file ("parsed"), but the AI reading is still to come.
+    expect(await screen.findByText("Waiting for AI · 4 min")).toBeInTheDocument();
+    expect(screen.queryByText("Parsed")).toBeNull();
+    expect(screen.getByText("0 / 1")).toBeInTheDocument();
+    expect(screen.getByText(/The AI is still reading 1 scanned file\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View summary" })).toBeNull();
+
+    // The AI version is current: the next poll shows the final stage and the summary opens.
+    stage = { stage: "needs_review", stage_since: null };
+    expect(await screen.findByText("Needs review", {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(screen.getByText("1 / 1")).toBeInTheDocument();
+    expect(screen.queryByText(/The AI is still reading/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "View summary" })).toBeInTheDocument();
+  });
+
   it("asks whether a bundle PDF is split into documents and sends the answer", async () => {
     const message = "This file looks like 3 document(s): PO p1, GRN p2, INVOICE p3.";
     let bundle = makeFile(mismatchId, { display_name: "bundle.pdf", mismatch_state: "suggested", docs_found: 3, docs_new: 3, error_message: message });

@@ -259,6 +259,15 @@ type PdfSourceFocus = {
   ai_call_id: string | null;
 };
 
+/** How often an open preview looks again while a document waits for its AI reading. */
+const WAITING_REFRESH_MS = 5000;
+
+/** The AI reading is still to come, or failed and a person has not chosen yet (PD-2f). */
+function isReadingPending(details: DocumentDetails): boolean {
+  const state = record(details["document"])["reading_state"];
+  return state === "waiting" || state === "failed";
+}
+
 function needsVerification(details: DocumentDetails): boolean {
   const document = record(details["document"]);
   const version = record(details["version"]);
@@ -381,7 +390,7 @@ function DocumentCard({
   const evidence = list(details["field_evidence"]);
   const needsVerification = version["needs_verification"] === true || document["needs_verification"] === true;
   // PD-2f, step 6 D4: no edit while the AI reading is pending; a person chooses first.
-  const readingPending = document["reading_state"] === "waiting" || document["reading_state"] === "failed";
+  const readingPending = isReadingPending(details);
   const docType = typeof document["doc_type"] === "string" ? document["doc_type"] : "unknown";
   const allowedHeaders = headerFieldsFor(docType);
   const allowedLineFields = lineFieldsFor(docType);
@@ -549,7 +558,8 @@ function DocumentCard({
           {version["reading_method"] === "ai" || version["reading_method"] === "rules" ? <span className="quiet-badge" aria-label="Reading method">{version["reading_method"] === "ai" ? `Read by AI${readingProviderLabel(details["reading_provider"])}` : "Read by rules"}</span> : null}
           {version["extraction_method"] === "pdf_ocr" ? <span className="ocr-chip">OCR-assisted</span> : null}
           <ReadingChip document={document} />
-          {needsVerification ? <span className="verification-chip"><AlertTriangle size={13} /> Needs verification</span> : <span className="quiet-badge">Parsed</span>}
+          {/* While an AI reading is pending the rules values are preliminary, never finished. */}
+          {readingPending ? <span className="quiet-badge">Preliminary rules reading</span> : needsVerification ? <span className="verification-chip"><AlertTriangle size={13} /> Needs verification</span> : <span className="quiet-badge">Ready</span>}
         </div>
       </div>
       {allowedHeaders.length && !readingPending ? <div className="invoice-correction-toolbar"><button className="button button-subtle" type="button" onClick={() => { if (editing) { setDraft(correctionDraft(version)); setLineDraft(lines.map(correctionLine)); setVerified(false); setOverrideReason(""); setApplied({}); } setEditing((current) => !current); setSaveError(null); }}>{editing ? "Cancel editing" : `Edit extracted ${docType.toUpperCase()}`}</button>{(document["vendor_id"] === null || document["vendor_id"] === undefined) ? <Link className="button button-subtle" to={`/mapping?document_id=${encodeURIComponent(String(document["id"] ?? ""))}`}>Assign vendor</Link> : null}{saveNotice ? <span role="status">{saveNotice}</span> : null}</div> : null}
@@ -773,7 +783,8 @@ export function IngestionPreview({
   const lines = useMemo(() => data.rawText.split(/\r?\n/), [data.rawText]);
   const pageSize = 120;
   const rawPageCount = Math.max(1, Math.ceil(lines.length / pageSize));
-  const pendingDocuments = data.documents.filter(needsVerification);
+  // A document whose AI reading is pending or failed is not finished either.
+  const pendingDocuments = data.documents.filter((details) => needsVerification(details) || isReadingPending(details));
   const correctionExport = useMemo(
     () => buildAccuracyCorrectionExport(data.documents, file.display_name),
     [data.documents, file.display_name],
@@ -803,6 +814,36 @@ export function IngestionPreview({
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [batchId, file.format, file.id]);
+
+  // A waiting document changes without anyone touching this screen (the AI answers, or
+  // fails). Look again until none waits, and swap in only the documents that changed.
+  const waitingKey = data.documents
+    .map((details) => record(details["document"]))
+    .filter((item) => item["reading_state"] === "waiting")
+    .map((item) => `${String(item["id"])}:${String(item["stage"] ?? "")}`)
+    .join("|");
+  useEffect(() => {
+    if (!batchId || !waitingKey) return;
+    let active = true;
+    const shown = new Map(waitingKey.split("|").map((entry) => entry.split(":") as [string, string]));
+    const timer = window.setInterval(() => {
+      void getDocuments(batchId, file.id)
+        .then(async (rows) => {
+          const changed = rows.filter((row) => shown.has(row.id)
+            && (row.reading_state !== "waiting" || String(row["stage"] ?? "") !== shown.get(row.id)));
+          if (!changed.length) return;
+          const updated = await Promise.all(changed.map((row) => getDocumentDetails(row.id)));
+          if (!active) return;
+          const byId = new Map(updated.map((details) => [String(record(details["document"])["id"]), details]));
+          setData((current) => ({
+            ...current,
+            documents: current.documents.map((item) => byId.get(String(record(item["document"])["id"])) ?? item),
+          }));
+        })
+        .catch(() => { /* the next look tries again */ });
+    }, WAITING_REFRESH_MS);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [batchId, file.id, waitingKey]);
 
   const documentIdFromError = (item: EvidenceRow): string | null =>
     typeof item["document_id"] === "string" ? item["document_id"] : null;

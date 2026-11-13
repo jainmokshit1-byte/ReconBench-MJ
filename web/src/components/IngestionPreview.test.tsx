@@ -91,6 +91,69 @@ describe("Invoice preview corrections", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("marks a waiting document preliminary and shows the AI result without reopening (P1)", async () => {
+    // Only the refresh timer is faked, so the test does not wait five real seconds.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let aiDone = false;
+    let listCalls = 0;
+    const waiting = {
+      ...originalDetails,
+      document: { ...originalDocument, reading_state: "waiting", stage: "waiting_for_ai", stage_since: new Date().toISOString() },
+      version: { ...originalVersion, needs_verification: false },
+    };
+    const finished = {
+      ...originalDetails,
+      document: { ...originalDocument, reading_state: "ready", stage: "needs_review", stage_since: null },
+      version: { ...originalVersion, id: "version-2", doc_no: "INV-1-AI", reading_method: "ai" },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === "/api/v1/documents" && url.searchParams.get("source_file_id") === file.id) {
+        listCalls += 1;
+        return jsonResponse([aiDone
+          ? { id: "document-1", reading_state: "ready", stage: "needs_review" }
+          : { id: "document-1", reading_state: "waiting", stage: "waiting_for_ai" }]);
+      }
+      if (url.pathname === "/api/v1/documents/document-1") return jsonResponse(aiDone ? finished : waiting);
+      if (url.pathname === "/api/v1/files/file-invoice-1/errors") return new Response("", { status: 200 });
+      if (url.pathname === "/api/v1/files/file-invoice-1/content") return new Response("", { status: 200 });
+      throw new Error(`Unexpected request ${init.method ?? "GET"} ${url.pathname}`);
+    }));
+
+    render(
+      <AuthContext.Provider value={session}>
+        <MemoryRouter>
+          <IngestionPreview file={file} batchId="batch-1" onClose={vi.fn()} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    // The rules reading needs no review, yet it must not look finished while the AI reads.
+    expect(await screen.findByRole("heading", { name: "INV-1" })).toBeInTheDocument();
+    expect(screen.getByText("Preliminary rules reading")).toBeInTheDocument();
+    expect(screen.queryByText("Ready")).toBeNull();
+    expect(screen.queryByText("Parsed")).toBeNull();
+    expect(screen.getByRole("heading", { name: /Waiting for AI/ })).toBeInTheDocument();
+
+    // Nothing changed yet: the screen looks again and keeps what it shows.
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(listCalls).toBe(2);
+    expect(screen.getByRole("heading", { name: "INV-1" })).toBeInTheDocument();
+
+    // The AI version lands: the next look swaps it in.
+    aiDone = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await screen.findByRole("heading", { name: "INV-1-AI" })).toBeInTheDocument();
+    expect(screen.queryByText("Preliminary rules reading")).toBeNull();
+    expect(screen.getByText("Needs verification")).toBeInTheDocument();
+
+    // Nothing waits any more: the screen stops looking.
+    const looks = listCalls;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(listCalls).toBe(looks);
   });
 
   it("sends reviewed edits with the loaded version and reflects the new version", async () => {

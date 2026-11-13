@@ -4,6 +4,14 @@ import { AlertTriangle, Clock } from "lucide-react";
 import { readWithRules, rereadWithRules, retryReading } from "../api/ingestion";
 import type { DocumentDetails } from "../api/ingestion";
 import { readingFailureText } from "./readingFailure";
+import { elapsedText, isAiPending, isSlow, stageLabel, useNow } from "./readingStage";
+
+/** The server's stage and when it began, when it sends them. */
+function stageOf(document: Record<string, unknown> | null | undefined): { stage: string | null; since: string | null } {
+  const stage = document?.["stage"];
+  const since = document?.["stage_since"];
+  return { stage: typeof stage === "string" ? stage : null, since: typeof since === "string" ? since : null };
+}
 
 /**
  * PD-2f: a scanned invoice read with the switch on AI waits for its reading; nothing is
@@ -33,6 +41,9 @@ export function ReadingStatus({
   const canSend = Boolean(csrfToken && documentId && version !== null) && !busy;
   const docType = document?.["doc_type"];
   const canReread = state === "ready" && (docType === "invoice" || docType === "po" || docType === "grn");
+  const { stage, since } = stageOf(document);
+  const now = useNow(state === "waiting");
+  const elapsed = elapsedText(since, now);
   if (state !== "waiting" && state !== "failed" && !canReread) return null;
 
   const send = async (action: typeof retryReading) => {
@@ -83,10 +94,16 @@ export function ReadingStatus({
     <section className="verify-unverified-fields" aria-label="AI reading">
       {state === "waiting" ? (
         <>
-          <h4><Clock size={14} /> Waiting for reading</h4>
+          <h4><Clock size={14} /> {isAiPending(stage) ? stageLabel(stage ?? "") : "Waiting for reading"}{elapsed ? ` · ${elapsed}` : ""}</h4>
           <p className="preview-muted">
-            The AI is reading this scanned invoice. Until it is done it is not used in mapping or reconciliation.
+            {stage === "waiting_for_ai"
+              ? "This scanned document is in the queue for the AI reader, which reads one document at a time. "
+              : "The AI is reading this scanned invoice. "}
+            Until it is done it is not used in mapping or reconciliation. The values shown are the preliminary rules reading and may change.
           </p>
+          {isSlow(stage, since, now) ? (
+            <p role="status">This is taking longer than usual. You can keep waiting, or choose Read with rules.</p>
+          ) : null}
         </>
       ) : (
         <>
@@ -125,13 +142,16 @@ export function ReadingChip({
   readingFailureCode?: string | null;
 }) {
   const state = readingState ?? document?.["reading_state"];
+  const { stage, since } = stageOf(document);
+  const now = useNow(state === "waiting");
   if (state !== "waiting" && state !== "failed") return null;
   const rawCode = readingFailureCode ?? document?.["reading_failure_code"];
   const code = typeof rawCode === "string" ? rawCode : null;
   if (state === "waiting") {
+    const elapsed = elapsedText(since, now);
     return (
       <span className="status-chip status-progress" aria-label="Reading state">
-        <Clock size={12} /> Waiting for reading
+        <Clock size={12} /> {isAiPending(stage) ? stageLabel(stage ?? "") : "Waiting for reading"}{elapsed ? ` · ${elapsed}` : ""}
       </span>
     );
   }
