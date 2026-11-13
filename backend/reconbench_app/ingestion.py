@@ -4121,10 +4121,37 @@ class IngestionService:
                     if row["status"] == "parsed" and row["format"] == FileFormat.PDF.value
                 ],
             )
+            stages = reading_state.document_stages(
+                connection,
+                workspace_id,
+                file_ids=[
+                    cast(UUID, row["id"]) for row in rows if row["status"] in {"parsed", "partial"}
+                ],
+            )
+        # A ZIP shows the stage of the documents read from its member files.
+        stages_by_file: dict[UUID, list[reading_state.DocumentStage]] = {}
+        parent_of = {cast(UUID, row["id"]): row["parent_file_id"] for row in rows}
+        for item in stages:
+            if item.source_file_id is None:
+                continue
+            stages_by_file.setdefault(item.source_file_id, []).append(item)
+            parent_id = parent_of.get(item.source_file_id)
+            if parent_id is not None:
+                stages_by_file.setdefault(cast(UUID, parent_id), []).append(item)
         result_rows: list[dict[str, Any]] = []
         for row in rows:
             file_row = dict(row)
             file_id = cast(UUID, row["id"])
+            # "parsed" only says the rules read the file; the stage says whether its
+            # documents can be used yet. A partial file keeps its own label unless a
+            # reading is still pending.
+            shown = reading_state.file_stage(stages_by_file.get(file_id, ()))
+            if shown is not None and (
+                row["status"] == "parsed" or shown[0] in reading_state.PENDING_STAGES
+            ):
+                file_row["stage"], file_row["stage_since"] = shown
+            else:
+                file_row["stage"] = file_row["stage_since"] = None
             parser_refresh_required = _parser_refresh_required(file_row)
             file_row["retry_available"] = (
                 row["status"] in {"failed", "partial"}
@@ -4304,7 +4331,20 @@ class IngestionService:
         )
         with self.engine.connect() as connection:
             rows = connection.execute(query).mappings().all()
-        return [dict(row) for row in rows]
+            stages = {
+                item.document_id: item
+                for item in reading_state.document_stages(
+                    connection, workspace_id, document_ids=[cast(UUID, row["id"]) for row in rows]
+                )
+            }
+        return [
+            {
+                **row,
+                "stage": stages[row["id"]].stage if row["id"] in stages else None,
+                "stage_since": stages[row["id"]].since if row["id"] in stages else None,
+            }
+            for row in rows
+        ]
 
     @requires("data.view")
     def get_document(self, workspace_id: UUID, document_id: UUID) -> dict[str, Any] | None:
@@ -4381,8 +4421,16 @@ class IngestionService:
                 if header["reading_method"] == "ai"
                 else None
             )
+            stages = reading_state.document_stages(
+                connection, workspace_id, document_ids=[document_id]
+            )
+            stage = stages[0] if stages else None
         return {
-            "document": {column.name: header[column] for column in document.c},
+            "document": {
+                **{column.name: header[column] for column in document.c},
+                "stage": stage.stage if stage else None,
+                "stage_since": stage.since if stage else None,
+            },
             "version": {column.name: header[column] for column in version.c},
             "lines": [dict(row) for row in lines],
             "field_evidence": [dict(row) for row in evidences],

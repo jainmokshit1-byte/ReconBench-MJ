@@ -9,6 +9,8 @@ rules counts for such an invoice before a person chooses it.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 from uuid import UUID
@@ -250,19 +252,148 @@ def fail_stalled_readings(connection: Connection, *, cutoff: datetime) -> int:
     )
 
 
+# One server-derived answer to "where is this document's reading?"; the web renders it
+# and never guesses from several flags.
+WAITING_FOR_AI: Final = "waiting_for_ai"
+"""Waiting, and the provider has not been sent this reading yet (queue or budget)."""
+READING_WITH_AI: Final = "reading_with_ai"
+"""Waiting, and the reading was sent (the answer or its merge is still to come)."""
+AI_FAILED: Final = "ai_failed"
+NEEDS_REVIEW: Final = "needs_review"
+STAGE_READY: Final = "ready"
+
+# The stage a file shows for its documents: one still being read comes first.
+_FILE_STAGE_ORDER: Final = (READING_WITH_AI, WAITING_FOR_AI, AI_FAILED, NEEDS_REVIEW, STAGE_READY)
+PENDING_STAGES: Final = frozenset({READING_WITH_AI, WAITING_FOR_AI, AI_FAILED})
+"""Stages in which the rules reading is preliminary: nothing counts until they end."""
+
+
+def stage_of(state: str, *, needs_verification: bool, sent: bool) -> str:
+    """The stage of one document; ``sent`` = its latest AI reading reached the provider."""
+
+    if state == WAITING:
+        return READING_WITH_AI if sent else WAITING_FOR_AI
+    if state == FAILED:
+        return AI_FAILED
+    return NEEDS_REVIEW if needs_verification else STAGE_READY
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentStage:
+    document_id: UUID
+    source_file_id: UUID | None
+    stage: str
+    since: datetime | None
+    """When a waiting stage began (for elapsed time); ``None`` for a final stage."""
+
+
+def document_stages(
+    connection: Connection,
+    workspace_id: UUID,
+    *,
+    file_ids: Sequence[UUID] = (),
+    document_ids: Sequence[UUID] = (),
+) -> list[DocumentStage]:
+    """Stages of the active documents whose current version came from ``file_ids``, or
+    that are listed in ``document_ids``."""
+
+    if not file_ids and not document_ids:
+        return []
+    version = metadata.tables["document_version"]
+    request = metadata.tables["ai_request"]
+    latest = (
+        sa.select(request.c.sent_at, request.c.created_at)
+        .where(
+            request.c.workspace_id == _DOCUMENTS.c.workspace_id,
+            request.c.subject_id == _DOCUMENTS.c.current_version_id,
+            request.c.hook == "h6_vision",
+            ~request.c.shadow,
+        )
+        .order_by(request.c.created_at.desc(), request.c.id.desc())
+        .limit(1)
+        .correlate(_DOCUMENTS)
+        .lateral("latest_request")
+    )
+    rows = connection.execute(
+        sa.select(
+            _DOCUMENTS.c.id,
+            version.c.source_file_id,
+            _DOCUMENTS.c.reading_state,
+            _DOCUMENTS.c.needs_verification,
+            _DOCUMENTS.c.updated_at,
+            latest.c.sent_at,
+            latest.c.created_at.label("requested_at"),
+        )
+        .select_from(
+            _DOCUMENTS.join(
+                version,
+                sa.and_(
+                    version.c.workspace_id == _DOCUMENTS.c.workspace_id,
+                    version.c.id == _DOCUMENTS.c.current_version_id,
+                ),
+            ).outerjoin(latest, sa.true())
+        )
+        .where(
+            _DOCUMENTS.c.workspace_id == workspace_id,
+            _DOCUMENTS.c.withdrawn_at.is_(None),
+            sa.or_(
+                version.c.source_file_id.in_(file_ids) if file_ids else sa.false(),
+                _DOCUMENTS.c.id.in_(document_ids) if document_ids else sa.false(),
+            ),
+        )
+    ).mappings()
+    result: list[DocumentStage] = []
+    for row in rows:
+        stage = stage_of(
+            str(row["reading_state"]),
+            needs_verification=bool(row["needs_verification"]),
+            sent=row["sent_at"] is not None,
+        )
+        since = (
+            row["sent_at"]
+            if stage == READING_WITH_AI
+            else (row["requested_at"] or row["updated_at"])
+            if stage == WAITING_FOR_AI
+            else None
+        )
+        result.append(DocumentStage(row["id"], row["source_file_id"], stage, since))
+    return result
+
+
+def file_stage(stages: Iterable[DocumentStage]) -> tuple[str, datetime | None] | None:
+    """The one stage a file shows for its documents, or ``None`` when it has none."""
+
+    found = list(stages)
+    for stage in _FILE_STAGE_ORDER:
+        since = [item.since for item in found if item.stage == stage]
+        if since:
+            known = [value for value in since if value is not None]
+            return stage, min(known) if known else None
+    return None
+
+
 __all__ = [
+    "AI_FAILED",
     "ANSWER_INVALID",
+    "DocumentStage",
     "FAILED",
     "MERGE_FAILED",
+    "NEEDS_REVIEW",
     "NOT_ELIGIBLE",
     "NOT_QUEUED",
     "PAGES_FAILED",
+    "PENDING_STAGES",
     "POSSIBLE_DUPLICATE",
+    "READING_WITH_AI",
     "READY",
+    "STAGE_READY",
     "STALLED",
     "WAITING",
+    "WAITING_FOR_AI",
+    "document_stages",
     "fail_finished_readings",
     "fail_stalled_readings",
+    "file_stage",
     "mark_failed",
     "mark_ready",
     "mark_version_failed",

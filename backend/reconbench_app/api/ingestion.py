@@ -347,6 +347,8 @@ def _public_file(row: dict[str, Any]) -> dict[str, Any]:
         "sniffed_type",
         "mismatch_state",
         "status",
+        "stage",
+        "stage_since",
         "error_code",
         "error_message",
         "attempt_count",
