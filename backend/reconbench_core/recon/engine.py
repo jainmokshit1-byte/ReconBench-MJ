@@ -257,6 +257,10 @@ def _cross_checks(document: Document) -> dict[str, str]:
         field_name, outcome = item.get("field"), item.get("outcome")
         if not isinstance(field_name, str) or not isinstance(outcome, str):
             continue
+        if outcome == "ai_only" and item.get("second_reading") == "agree":
+            # The OCR missed the value at first, then read the same text in its printed
+            # area (merge.py ``second_reading_needs``): two readers agree after all.
+            outcome = "agree"
         scope, _, rest = field_name.partition(":")
         if scope == "header":
             outcomes[rest] = outcome

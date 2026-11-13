@@ -25,7 +25,16 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
-from reconbench_core.extraction.consensus import LINE_VALUE_KINDS, VALUE_KINDS, values_agree
+from reconbench_core.extraction.consensus import (
+    LINE_VALUE_KINDS,
+    VALUE_KINDS,
+    CropNeed,
+    CropOutcome,
+    FieldKey,
+    values_agree,
+    vision_readings,
+)
+from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
     VISION_HEADER_FIELDS,
     VISION_REF_FIELDS,
@@ -401,7 +410,74 @@ def merge_readings(
     return MergeResult(policy.name, document, tuple(cross_checks), dict(left_out))
 
 
+# Second reading (D-013): a value only the AI read rests on one reader. Its printed
+# area is read once more by OCR; when that agrees, a second reader has read the same
+# text. Only the values the PO and GRN cannot prove, and the printed PO number.
+SECOND_READING_FIELDS = ("doc_no", "doc_date", "vendor_gstin", "grand_total", "po_refs")
+SECOND_READING_KEY = "second_reading"
+"""Key on a cross-check entry: the outcome of the OCR re-read of an ``ai_only`` value."""
+
+
+def second_reading_needs(merged: Document, check: VisionCheck) -> tuple[CropNeed, ...]:
+    """The areas to read again: anchor values of ``merged`` that only the AI read."""
+
+    outcomes = {
+        item.get("field"): item.get("outcome")
+        for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
+        if isinstance(item, dict)
+    }
+    readings, _unpaired = vision_readings(merged, check)
+    needs: list[CropNeed] = []
+    for name in SECOND_READING_FIELDS:
+        key = FieldKey("header", name)
+        reading = readings.get(key)
+        value = _plain(getattr(merged.header, name, None))
+        if outcomes.get(key.text()) != "ai_only" or reading is None or value in (None, "", ()):
+            continue
+        if reading.page is None or reading.box is None:
+            continue
+        kind = VALUE_KINDS[name]
+        # The area must be the one the merged value was read from.
+        if not values_agree(kind, value, reading.value):
+            continue
+        texts = value if isinstance(value, tuple) else (value,)
+        if kind in {"doc_no", "refs"} and any(has_lookalike(str(text)) for text in texts):
+            # O/0 or I/1 where either is plausible: two readers can share the mistake.
+            continue
+        needs.append(
+            CropNeed(
+                key,
+                kind,
+                reading.value,
+                reading.page,
+                reading.box,
+                "block" if name == "grand_total" else "line",
+            )
+        )
+    return tuple(needs)
+
+
+def with_second_readings(merged: Document, outcomes: Mapping[FieldKey, CropOutcome]) -> Document:
+    """Record each re-read's outcome on its cross-check entry (the outcome only, no text)."""
+
+    by_field = {key.text(): outcome.value for key, outcome in outcomes.items()}
+    if not by_field:
+        return merged
+    entries = [
+        {**item, SECOND_READING_KEY: by_field[item["field"]]}
+        if isinstance(item, dict) and item.get("field") in by_field
+        else item
+        for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
+    ]
+    extras = {**merged.header.extras, CROSS_CHECK_KEY: entries}
+    return merged.model_copy(update={"header": merged.header.model_copy(update={"extras": extras})})
+
+
 __all__ = [
+    "SECOND_READING_FIELDS",
+    "SECOND_READING_KEY",
+    "second_reading_needs",
+    "with_second_readings",
     "ARB_LLM",
     "CROSS_CHECK_KEY",
     "LLM_DISAGREEMENT",

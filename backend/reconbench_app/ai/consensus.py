@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Protocol, cast
@@ -27,7 +28,12 @@ from reconbench_core.extraction.consensus import (
     crop_outcome,
     decide,
 )
-from reconbench_core.extraction.merge import MergeResult, merge_readings
+from reconbench_core.extraction.merge import (
+    MergeResult,
+    merge_readings,
+    second_reading_needs,
+    with_second_readings,
+)
 from reconbench_core.parsers.types import ParserHints
 from reconbench_core.schema import (
     DocType,
@@ -473,6 +479,20 @@ class ConsensusService:
                     "failed",
                     "AI_READING_NOTHING_USABLE",
                     reading_failure=reading_state.ANSWER_INVALID,
+                )
+            # Second reading (D-013): an anchor value only the AI read is read once more
+            # by OCR in its printed area; the outcome is kept on its cross-check entry.
+            second_needs = second_reading_needs(merge.document, validation.check)
+            if second_needs:
+                second_checks, _attempts = _crop_checks(
+                    pages, second_needs, languages=self.ocr_languages
+                )
+                merge = replace(
+                    merge,
+                    document=with_second_readings(
+                        merge.document,
+                        {key: item.outcome for key, item in second_checks.items()},
+                    ),
                 )
 
         structured = str(version_row["extraction_method"]) in {"xml_profile", "csv_mapping"}

@@ -465,3 +465,43 @@ def test_a_line_without_a_quantity_does_not_match() -> None:
 def test_an_invoice_a_person_rejected_does_not_match() -> None:
     result = _case(_ai_invoice(), rejected=True)
     assert result.status not in _MATCHED
+
+
+# --- second reading: the OCR missed a value, then read the same text in its area ------
+
+
+def _second(document: Document, field: str, outcome: str) -> Document:
+    """Record the outcome of the OCR re-read of one value's printed area."""
+
+    entries = [
+        {**item, "second_reading": outcome} if item["field"] == field else item
+        for item in document.header.extras[CROSS_CHECK_KEY]
+    ]
+    extras = {**document.header.extras, CROSS_CHECK_KEY: entries}
+    return document.model_copy(
+        update={"header": document.header.model_copy(update={"extras": extras})}
+    )
+
+
+_ANCHORS = ["doc_no", "doc_date", "vendor_gstin", "grand_total", "po_refs"]
+
+
+@pytest.mark.parametrize("anchor", _ANCHORS)
+def test_an_anchor_the_second_reading_confirms_matches(anchor: str) -> None:
+    invoice = _second(_ai_invoice(**{f"header_{anchor}": "ai_only"}), f"header:{anchor}", "agree")
+    assert _case(invoice).status is CaseStatus.MATCHED
+
+
+@pytest.mark.parametrize("outcome", ["disagree", "empty", "masked", "unavailable"])
+@pytest.mark.parametrize("anchor", _ANCHORS)
+def test_an_anchor_the_second_reading_does_not_confirm_does_not_match(
+    anchor: str, outcome: str
+) -> None:
+    invoice = _second(_ai_invoice(**{f"header_{anchor}": "ai_only"}), f"header:{anchor}", outcome)
+    _assert_not_proved(_case(invoice))
+
+
+def test_a_second_reading_never_overrules_a_disagreement() -> None:
+    # The first OCR reading differed from the AI's: a re-read cannot settle that.
+    invoice = _second(_ai_invoice(header_grand_total="disagree"), "header:grand_total", "agree")
+    _assert_not_proved(_case(invoice), "rests on one unchecked reading")
