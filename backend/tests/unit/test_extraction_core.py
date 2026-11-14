@@ -429,13 +429,15 @@ def test_mail_order_reference_is_kept_as_text_not_read_as_a_po() -> None:
     assert header.extras["po_ref_text"] == "MAIL-14-AUG-26"
 
 
-def test_supplier_name_is_the_line_above_its_gstin_not_the_footer() -> None:
+def test_an_unlabelled_line_above_the_gstin_is_not_read_as_the_supplier_name() -> None:
+    # Hard zero: on real scans that line is as often an address or a heading, and the
+    # name read would name a new vendor. Without a label the name is left for a person.
     footer = _row(
         3000, (100, "For Synthetic Traders Reg number: UDYAM-XX-00-0000000 Reciever's Sign")
     )
     extraction = extract_document(_variant(extra=[footer]), doc_type=DocType.INVOICE)
     assert extraction is not None
-    assert extraction.document.header.vendor_name.value == "Synthetic Traders Pvt Ltd"
+    assert extraction.document.header.vendor_name is None
 
 
 def test_supplier_name_is_empty_rather_than_footer_text() -> None:

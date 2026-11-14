@@ -827,41 +827,6 @@ def _signatory_name(ctx: _Context, buyers: Sequence[BuyerEntityHint]) -> str | N
     return None
 
 
-def _top_block_name(
-    ctx: _Context, buyers: Sequence[BuyerEntityHint], gstin: Candidate | None
-) -> str | None:
-    """The supplier's name: the first line above its own GSTIN, in the same column.
-
-    An invoice opens with the seller's name above the address and the seller's GSTIN.
-    Only lines left-aligned with the GSTIN line, in the top part of the page and above
-    the first address line (one with a number) are read, so a title or the buyer's
-    block is never taken.
-    """
-
-    if gstin is None or not gstin.words:
-        return None
-    page = next((p for p in ctx.pages if p.number == gstin.page), None)
-    if page is None:
-        return None
-    rows = ctx.rows[page.number]
-    anchor_row = next((row for row in rows if gstin.words[0] in row.words), None)
-    if anchor_row is None:
-        return None
-    height = ctx.height
-    left = min(word.x0 for word in anchor_row.words)
-    for row in rows:
-        if row.cy >= anchor_row.cy or row.cy > page.height * 0.4:
-            break
-        if not any(abs(word.x0 - left) <= 2 * height for word in row.words):
-            continue
-        name = _column_text([w for w in row.words if w.x0 >= left - 2 * height], height)
-        if _acceptable_name(name, buyers):
-            return name
-        if any(char.isdigit() for char in name):
-            return None
-    return None
-
-
 # Labels of the supplier's block. The name is the text after the label on its
 # row, or the first line under it in the same column.
 _SUPPLIER_LABELS = (
@@ -1040,15 +1005,10 @@ def extract_document(
         name = _supplier_block_name(ctx, buyer_entities)
         withhold_name = name is None and _signatory_name(ctx, buyer_entities) is not None
     else:
-        name = (
-            _supplier_block_name(ctx, buyer_entities)
-            or (
-                _top_block_name(ctx, buyer_entities, None if vendor is None else vendor[1])
-                if doc_type is DocType.INVOICE
-                else None
-            )
-            or _signatory_name(ctx, buyer_entities)
-        )
+        # Only a name under a supplier label or on the "for <Company>" line is read. An
+        # unlabelled line above the supplier's GSTIN is as often an address or a heading
+        # (bench, 14 Nov: 4 of 7 wrong), and a wrong name must never name a vendor.
+        name = _supplier_block_name(ctx, buyer_entities) or _signatory_name(ctx, buyer_entities)
         withhold_name = False
     if name:
         header_raw["vendor_name"] = name
