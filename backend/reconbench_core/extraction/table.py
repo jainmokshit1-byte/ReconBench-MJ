@@ -123,7 +123,7 @@ class Item:
     def numbers(self, col: Col) -> list[Reading[Decimal]]:
         readings = []
         for word in self.values.get(col, []):
-            reading = read_number(word.text)
+            reading = _rate_number(word.text) if col == Col.RATE else read_number(word.text)
             if reading is not None:
                 readings.append(reading)
         return readings
@@ -151,6 +151,21 @@ class TableResult:
     headings: list[Heading] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
     summary_rows: list[SummaryRow] = field(default_factory=list)
+
+
+_PER_UNIT = re.compile(r"^(?P<number>[^/\s]+)/(?P<unit>[A-Za-z]{1,6})\.?$")
+
+
+def _rate_number(text: str) -> Reading[Decimal] | None:
+    """A unit rate, also when printed with its unit ("1,250.00/Nos", Tally order forms)."""
+
+    reading = read_number(text)
+    if reading is not None:
+        return reading
+    match = _PER_UNIT.match(text.strip())
+    if match is None or norm(match.group("unit")) not in _UOM_WORDS:
+        return None
+    return read_number(match.group("number"))
 
 
 def _classify(text: str) -> Col:
@@ -649,6 +664,28 @@ def _arithmetic_columns(by_col: dict[Col, list[Word]]) -> dict[Col, list[Word]] 
     return None
 
 
+def _description_spill_out_of_quantity(by_col: dict[Col, list[Word]]) -> None:
+    """A long description can run into a wide quantity band ("... 1000 mm  2.00 Nos").
+
+    The quantity is the number printed right before its unit word; numbers left of it
+    in the same band are description text, so they go back to the description.
+    """
+
+    quantity_words = sorted(by_col.get(Col.QTY, []), key=lambda word: word.x0)
+    if sum(1 for word in quantity_words if read_number(word.text)) < 2:
+        return
+    pair = _qty_uom_pair(quantity_words)
+    if pair is None:
+        return
+    split = quantity_words.index(pair[0])
+    if split == 0:
+        return
+    by_col[Col.DESCRIPTION] = sorted(
+        [*by_col.get(Col.DESCRIPTION, []), *quantity_words[:split]], key=lambda word: word.x0
+    )
+    by_col[Col.QTY] = quantity_words[split:]
+
+
 def _tax_label_follows(rows: Sequence[TextLine], index: int, heading: Heading, height: int) -> bool:
     """True when the next text row of the body starts with a tax label (CGST/SGST/IGST ...)."""
     for row in rows[index + 1 : index + 3]:
@@ -719,6 +756,7 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                 if len(rate_words) >= 2 and _SMALL_QTY.match(rate_words[0].text):
                     by_col[Col.QTY] = [rate_words[0]]
                     by_col[Col.RATE] = rate_words[1:]
+            _description_spill_out_of_quantity(by_col)
             text = _row_text(row.words)
             upper = norm_spaces(text)
             description = _row_text(by_col.get(Col.DESCRIPTION, []))
@@ -749,7 +787,7 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
                     by_col[Col.QTY] = [pair[0]]
                     by_col.setdefault(Col.UOM, [pair[1]])
             has_qty = any(read_number(w.text) for w in by_col.get(Col.QTY, []))
-            has_rate = any(read_number(w.text) for w in by_col.get(Col.RATE, []))
+            has_rate = any(_rate_number(w.text) for w in by_col.get(Col.RATE, []))
             if amount is not None and _TOTAL_WORD.search(upper) and not (has_qty and has_rate):
                 # A totals row whose "Total" label sits in a numeric column.
                 result.summary_rows.append(SummaryRow(page.number, text, amount, tuple(row.words)))

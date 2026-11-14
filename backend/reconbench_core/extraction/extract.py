@@ -54,6 +54,7 @@ from reconbench_core.extraction.verify import (
     LineNumbers,
     Num,
     Status,
+    money,
     solve_document,
     solve_line,
 )
@@ -751,7 +752,31 @@ def _num(reading: Any) -> Num:
     return Num(reading.value if reading is not None else None)
 
 
-def _line_numbers(item: Item) -> LineNumbers:
+def _debit_amounts(items: Sequence[Item]) -> bool:
+    """Tally prints purchase-side amounts as debits ("-1,250.00") on order and receipt forms.
+
+    True only when every item amount is negative and at least one line proves it:
+    quantity x rate equals the amount's magnitude to the paisa, with no line contradicting.
+    """
+
+    closed = 0
+    for item in items:
+        amounts = item.numbers(Col.AMOUNT)
+        if not amounts:
+            continue
+        amount = amounts[-1].value
+        if amount >= 0:
+            return False
+        quantity, rates = item.first_number(Col.QTY), item.numbers(Col.RATE)
+        if quantity is None or not rates:
+            continue
+        if money(quantity.value * rates[-1].value) != money(-amount):
+            return False
+        closed += 1
+    return closed > 0
+
+
+def _line_numbers(item: Item, debit: bool = False) -> LineNumbers:
     taxes = [Num(r.value) for r in item.numbers(Col.TAX) if r.value > 0]
     rates = [r.value for r in item.numbers(Col.TAX_RATE) if Decimal("0") < r.value <= 28]
     if not rates:
@@ -761,10 +786,14 @@ def _line_numbers(item: Item) -> LineNumbers:
                 rates.append(Decimal(match.group(1)))
     tax_amounts = [Num(r.value) for r in item.numbers(Col.TAX_RATE) if r.value > 28]
     freight = item.first_number(Col.FREIGHT)
+    amount_reading = item.numbers(Col.AMOUNT)[-1] if item.numbers(Col.AMOUNT) else None
+    amount_value = None if amount_reading is None else amount_reading.value
+    if debit and amount_value is not None:
+        amount_value = -amount_value
     return LineNumbers(
         quantity=_num(item.first_number(Col.QTY)),
         rate=_num(item.numbers(Col.RATE)[-1] if item.numbers(Col.RATE) else None),
-        amount=_num(item.numbers(Col.AMOUNT)[-1] if item.numbers(Col.AMOUNT) else None),
+        amount=Num(amount_value),
         subtotal=_num(item.first_number(Col.SUBTOTAL)),
         discount=_num(item.first_number(Col.DISCOUNT)),
         freight=_num(freight),
@@ -1058,7 +1087,8 @@ def extract_document(
     )
 
     tables = extract_tables(document_pages)
-    lines = [solve_line(_line_numbers(item)) for item in tables.items]
+    debit = doc_type in {DocType.PO, DocType.GRN} and _debit_amounts(tables.items)
+    lines = [solve_line(_line_numbers(item, debit)) for item in tables.items]
     summary = _summary_candidates(ctx, tables)
 
     def first_num(name: str) -> Num:

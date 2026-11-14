@@ -4,9 +4,9 @@ Counts only. No document text or values. This is the "frozen baseline" that
 `docs/accuracy-plan.md` §5.3 step 4 compares against. It replaces the older
 rules figures in accuracy-plan §3.1 (302/373, D60) for that comparison.
 
-- Measured: 14 Nov 2026, on commit `aceec56` (engine 0.1.22).
+- Measured: 15 Nov 2026, on `fbaaf71` + the uncommitted step-3 change (Tally order/receipt rows, D-014; engine 0.1.22).
 - Path: rules + OCR only (defaults `--vision cached` and `--consensus shadow`, which only score stored readings and count); 0 AI calls, `--network none`.
-- Full counts-only report (git-ignored, local only): `work/accuracy-reports/goal-progress-20261114-vendorfix.json`.
+- Full counts-only report (git-ignored, local only): `work/accuracy-reports/step3-after.json`.
   It also holds the per-field counts (`extraction.<type>.per_field_correct`).
 
 ## Command
@@ -30,21 +30,24 @@ extraction code and OCR version). Exit code 1 means a hard metric is not 0.
 
 ## Result
 
+Summary as reported by the step-3 run (the full printed block was not copied here;
+the owner can paste it from `step3-after.json`):
+
 ```
-Accuracy bench  engine=0.1.22  truth=7486a670b083  report=c4f2d7ed18b8
-Files read: 35  parsed documents: 51  missed: 0  spurious: 0
-[all    ] docs= 51  header=   298/373 (79.9%)  lines=    96/141 (68.1%)  auto-verified=   18/51 (35.3%)  touch/doc=5.04
-[invoice] docs= 29  header=   203/263 (77.2%)  lines=    77/109 (70.6%)  auto-verified=    6/29 (20.7%)  touch/doc=6.66
-[po     ] docs= 11  header=     49/56 (87.5%)  lines=     10/17 (58.8%)  auto-verified=    6/11 (54.5%)  touch/doc=3.09
-[grn    ] docs= 11  header=     46/54 (85.2%)  lines=      9/15 (60.0%)  auto-verified=    6/11 (54.5%)  touch/doc=2.73
-Trusted-but-wrong fields: 1
-Vendors created: 12  junk: {}  per-document: {'correct': 32, 'pending': 2}
-Links: expected=10 auto=0 suggested=4 missed=6 false-suggestions=0
-Identity: system docs=34 extra=8 extra-by-type={'grn': 3, 'invoice': 2, 'po': 3} wrong-merges=0  duplicates caught=0 missed=2 false=0
-Recon: cases=12 {'unlinked': 12}  status agree=8 disagree=2
+Accuracy bench  engine=0.1.22  truth=7486a670b083  report=c685cb4926de
+[all    ] header=298/373  lines=106/141  auto-verified=18/51  touch/doc=4.25
+[invoice] lines=77/109 (unchanged)
+[po     ] lines=16/17 (was 10/17)
+[grn    ] lines=13/15 (was 9/15)
+digital PDF line cells: 30/36 (was 0/36)
+row_missing: qty 40→30, amount 38→28, rate 31→21, description 30→30, hsn 20→20
 HARD (must be 0): FALSE_SAFE=0  FALSE_AUTO_LINKS=0  FALSE_MATCHED=0  WRONG_VENDORS_CREATED=0
 GATE: PASS
 ```
+
+Previous baseline (14 Nov, `aceec56`, report `c4f2d7ed18b8`): header 298/373,
+lines 96/141 (invoice 77/109, PO 10/17, GRN 9/15), auto-verified 18/51,
+touch/doc 5.04, trusted-but-wrong fields 1, links 4 suggested of 10, GATE PASS.
 
 ## How to compare (accuracy-plan §5.3)
 
@@ -66,3 +69,6 @@ GATE: PASS
 
 - 14 Nov 2026, `aceec56`: first baseline in this file. The 14 Nov run before
   `aceec56` failed the gate (3 wrongly named vendors, from a 7 Nov change).
+- 15 Nov 2026, step-3 change (D-014, uncommitted): lines 96 → 106 of 141; the
+  digital Tally PO/GRN forms now give their rate ("n/Nos"), positive amounts
+  (printed as debits) and quantity (description no longer spills into it).
