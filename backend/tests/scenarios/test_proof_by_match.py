@@ -505,3 +505,102 @@ def test_a_second_reading_never_overrules_a_disagreement() -> None:
     # The first OCR reading differed from the AI's: a re-read cannot settle that.
     invoice = _second(_ai_invoice(header_grand_total="disagree"), "header:grand_total", "agree")
     _assert_not_proved(_case(invoice), "rests on one unchecked reading")
+
+
+# --- arithmetic settles a number the two readers disagree on --------------------------
+
+
+def _disagreed(document: Document, **ocr_numbers: str | None) -> Document:
+    """The OCR read another number for each named value (``None``: its reading was not kept)."""
+
+    by_field = {
+        name.replace("header_", "header:").replace("line_1_", "line:1:"): number
+        for name, number in ocr_numbers.items()
+    }
+    entries = [
+        {**item, "outcome": "disagree", "ocr": by_field[item["field"]]}
+        if item["field"] in by_field
+        else item
+        for item in document.header.extras[CROSS_CHECK_KEY]
+    ]
+    extras = {**document.header.extras, CROSS_CHECK_KEY: entries}
+    return document.model_copy(
+        update={"header": document.header.model_copy(update={"extras": extras})}
+    )
+
+
+def _settled(result: CaseResult) -> list[str]:
+    [check] = [item for item in result.checks if item.check_id == "s1.proved_by_match"]
+    return list(check.evidence["settled_by_arithmetic"])
+
+
+@pytest.mark.parametrize(
+    ("value", "ocr", "name"),
+    [
+        ("line_1_quantity", "70", "line 1 quantity"),
+        ("line_1_rate", "43000", "line 1 rate"),
+        ("line_1_amount", "430000", "line 1 amount"),
+        ("header_grand_total", "568400", "grand_total"),
+        ("header_igst", "88400", "igst"),
+        ("header_taxable_total", "430000", "taxable_total"),
+    ],
+)
+def test_a_disagreed_number_only_the_reading_closes_the_sum_with_matches(
+    value: str, ocr: str, name: str
+) -> None:
+    # quantity x rate = amount, taxable + tax = grand total: the other numbers of the sum
+    # were read the same by both readers, and the OCR's number does not close it.
+    result = _case(_disagreed(_ai_invoice(), **{value: ocr}))
+    assert result.status is CaseStatus.MATCHED
+    assert _settled(result) == [name]
+
+
+def test_nothing_is_settled_when_the_readers_agree() -> None:
+    assert _settled(_case(_ai_invoice())) == []
+
+
+def test_a_disagreement_whose_other_reading_was_not_kept_is_not_settled() -> None:
+    result = _case(_disagreed(_ai_invoice(), line_1_quantity=None))
+    _assert_not_proved(result, "the readers disagree on line 1 quantity")
+
+
+def test_two_disagreed_numbers_in_one_sum_settle_nothing() -> None:
+    result = _case(_disagreed(_ai_invoice(), line_1_quantity="70", line_1_rate="43000"))
+    _assert_not_proved(result, "the readers disagree on line 1 quantity")
+    result = _case(_disagreed(_ai_invoice(), header_grand_total="568400", header_igst="88400"))
+    _assert_not_proved(result, "grand_total rests on one unchecked reading")
+
+
+@pytest.mark.parametrize("other", ["line_1_rate", "line_1_amount"])
+def test_a_sum_with_a_number_only_the_ai_read_settles_nothing(other: str) -> None:
+    result = _case(_disagreed(_ai_invoice(**{other: "ai_only"}), line_1_quantity="70"))
+    _assert_not_proved(result, "the readers disagree on line 1 quantity")
+
+
+def test_a_grand_total_is_not_settled_by_a_taxable_total_only_the_ai_read() -> None:
+    invoice = _disagreed(_ai_invoice(header_taxable_total="ai_only"), header_grand_total="568400")
+    _assert_not_proved(_case(invoice), "grand_total rests on one unchecked reading")
+
+
+def test_a_number_both_readings_close_the_sum_with_is_not_settled() -> None:
+    # Paise apart: the sum cannot tell the two readings from each other.
+    result = _case(_disagreed(_ai_invoice(), header_grand_total="566400.50"))
+    _assert_not_proved(result, "grand_total rests on one unchecked reading")
+
+
+def test_a_sum_that_does_not_close_as_read_settles_nothing() -> None:
+    misread = _ai_invoice(lambda document: _line(document, quantity=Decimal("7")))
+    result = _case(_disagreed(misread, line_1_quantity="10"))
+    _assert_not_proved(result, "the readers disagree on line 1 quantity")
+
+
+def test_a_line_with_a_discount_is_not_settled() -> None:
+    discounted = _ai_invoice(lambda document: _line(document, discount=Decimal("100")))
+    result = _case(_disagreed(discounted, line_1_quantity="70"))
+    _assert_not_proved(result, "the readers disagree on line 1 quantity")
+
+
+@pytest.mark.parametrize("anchor", ["header_doc_no", "header_doc_date", "header_vendor_gstin"])
+def test_a_value_outside_every_sum_is_never_settled(anchor: str) -> None:
+    result = _case(_disagreed(_ai_invoice(), **{anchor: "70"}))
+    _assert_not_proved(result, "rests on one unchecked reading")

@@ -288,6 +288,76 @@ def _reading_confirmed(
     return value.confidence is not None and value.confidence >= gate
 
 
+_HEADER_SUM = ("taxable_total", "cgst", "sgst", "igst", "round_off", "grand_total")
+_HEADER_SUM_OPTIONAL = frozenset({"cgst", "sgst", "igst", "round_off"})
+
+
+def _header_sum_closes(numbers: dict[str, Decimal]) -> bool:
+    *parts, total = (numbers[name] for name in _HEADER_SUM)
+    return abs(sum(parts, _ZERO) - total) <= _PROOF_ROUNDING
+
+
+def _settled_by_arithmetic(document: Document, gate: Decimal) -> frozenset[str]:
+    """Numbers the two readers disagree on that the invoice's own arithmetic settles.
+
+    A number is settled when the sum it stands in (quantity x rate = amount, or taxable
+    + taxes + round-off = grand total) closes with the value as read, does not close
+    with the other reader's number, and every other number of that sum is confirmed
+    itself. Two disagreed numbers in one sum settle nothing, and neither does a
+    disagreement whose other reading was not kept. Named as ``_field_values``.
+    """
+
+    cross = _cross_checks(document)
+    values = dict(_field_values(document))
+    other_readings: dict[str, Decimal] = {}
+    raw = document.header.extras.get(_CROSS_CHECK_KEY)
+    for item in raw if isinstance(raw, list) else ():
+        if isinstance(item, dict) and item.get("outcome") == "disagree":
+            number = _decimal_text(item.get("ocr"))
+            scope, _, rest = str(item.get("field")).partition(":")
+            if number is not None:
+                line_no, _, name = rest.partition(":")
+                other_readings[rest if scope == "header" else f"line {line_no} {name}"] = number
+    settled: set[str] = set()
+    sums: list[tuple[tuple[str, ...], frozenset[str], Any]] = [
+        (_HEADER_SUM, _HEADER_SUM_OPTIONAL, _header_sum_closes)
+    ]
+    for line in document.lines:
+        if _field_decimal(line, "discount") in (None, _ZERO):
+            names = tuple(f"line {line.line_no} {name}" for name in ("quantity", "rate", "amount"))
+            sums.append(
+                (
+                    names,
+                    frozenset(),
+                    lambda n, q=names[0], r=names[1], a=names[2]: (
+                        abs(n[q] * n[r] - n[a]) <= _PROOF_ROUNDING
+                    ),
+                )
+            )
+    for names, optional, closes in sums:
+        read = {name: _decimal(_value(values.get(name))) for name in names}
+        if any(number is None and name not in optional for name, number in read.items()):
+            continue
+        disputed = [
+            name
+            for name in names
+            if cross.get(name) == "disagree"
+            and not (name in values and _checked_by_a_person(values[name]))
+        ]
+        if len(disputed) != 1 or disputed[0] not in other_readings:
+            continue
+        [name] = disputed
+        others = [other for other in names if other != name and read[other] is not None]
+        if read[name] is None or not all(
+            _reading_confirmed(other, values.get(other), cross, gate) for other in others
+        ):
+            continue
+        numbers = {key: _ZERO if number is None else number for key, number in read.items()}
+        if closes(numbers) and not closes({**numbers, name: other_readings[name]}):
+            settled.add(name)
+    return frozenset(settled)
+
+
 def _proof_gaps(
     invoice: ReconciliationDocument,
     invoice_works: list[_LineWork],
@@ -317,15 +387,22 @@ def _proof_gaps(
     cross = _cross_checks(document)
     values = dict(_field_values(document))
     gate = config.extraction_gate
+    # A disagreed number that only closes the invoice's own sum as read is settled by it.
+    settled = _settled_by_arithmetic(document, gate)
     for name in _PROOF_ANCHORS:
-        if not _reading_confirmed(name, values.get(name), cross, gate):
+        if name not in settled and not _reading_confirmed(name, values.get(name), cross, gate):
             gaps.append(f"{name} rests on one unchecked reading")
     # 3. No payment value on which the two readers still disagree.
     for name, value in values.items():
         is_payment_value = name in _PROOF_HEADER_VALUES or (
             name.startswith("line ") and name.rsplit(" ", 1)[-1] in _PROOF_LINE_VALUES
         )
-        if is_payment_value and cross.get(name) == "disagree" and not _checked_by_a_person(value):
+        if (
+            is_payment_value
+            and name not in settled
+            and cross.get(name) == "disagree"
+            and not _checked_by_a_person(value)
+        ):
             gaps.append(f"the readers disagree on {name}")
     # 4. The invoice's own sums were checked and close: lines -> taxable -> grand total.
     closed = {check.check_id for check in header_checks if check.result is CheckOutcome.PASS}
@@ -2356,6 +2433,9 @@ def evaluate(
                             "invoice's own arithmetic; no person checked each value.",
                             "lifted_checks": sorted({check.check_id for check in lifted}),
                             "ai_values": list(unverified_ai[invoice.document_id]),
+                            "settled_by_arithmetic": sorted(
+                                _settled_by_arithmetic(invoice.document, config.extraction_gate)
+                            ),
                         },
                     )
                 )

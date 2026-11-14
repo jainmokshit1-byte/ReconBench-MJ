@@ -104,3 +104,23 @@ Gaps per invoice: 2 gaps on 3 invoices, 4 on 2, 5 on 1, 10 on 1.
   - Cause: the two new files are a different Tally export. The earlier files hold full vouchers (`VOUCHER` with `ALLINVENTORYENTRIES.LIST`). The new ones are a columnar register (`DBC...` tags, one row per voucher with a total quantity and amount, no item rows). No parser can get item lines from them; they need to be exported again as vouchers.
   - 3 invoices have an item that is not on the linked PO or an unsure item match.
 - PO numbers on the 17 AI-read invoices: 6 have none read in the header, 7 have one or more read but none equal to a PO number in the app (PO not uploaded, or misread; not told apart), 4 have every number equal to a PO in the app.
+
+## Root-cause check of reader disagreements, 14 Nov (read-only, counts only)
+
+17 AI-read invoices (16 August/September scans; 2 re-uploaded and read again today, same gaps as before).
+
+- Not clicking in the app does not change the measurement: it already takes each invoice as read, before a person.
+- Every one of the 17 carries at least one handwritten PO-looking note. With every suggested PO link accepted, still 1 of 17 is proved: the link click is not today's blocker.
+- Blocker per invoice: 1 proved; 4 no PO found; 2 linked to a PO without item lines; 10 with reading doubts.
+- Stored third reading (crop OCR at the AI's box, readings after b23 only): 15 disagreed values; it matches the AI 3 times, OCR 2 times, neither 10 times. A third local reading does not settle disagreements.
+- Arithmetic (verified): 10 disagreed numbers could be tested (grand total against taxable + tax; quantity and rate against quantity x rate = amount). The AI's value fits 9 times, OCR's 0 times, neither 1. In 7 of the 9 the other numbers of the sum were read the same by both readers; in the other 2 (one invoice, 2 lines) quantity and rate were both disagreed and only the amount was agreed.
+- Not settled: invoice-number disagreements (3) and PO-number disagreements (2); no arithmetic applies and the third reading matched neither reader.
+- ChatGPT cross-check by the owner on 6 invoices without a PO in the app: 3 POs are in the app (2 handwritten numbers misread by one or two characters, 1 printed number not picked up), 1 PO is from July (not uploaded), 1 supplier has no PO, 1 invoice has no PO number.
+
+## Fourth run, 14 Nov: with "arithmetic settles a disagreed number" (engine 0.1.22, not deployed, read-only)
+
+Rule (inside the verify-by-match proof, which stays OFF): a number the two readers disagree on is not a gap when the sum it stands in (quantity x rate = amount; taxable + taxes + round-off = grand total) closes with the value as read, does not close with the other reader's number, and every other number of that sum is confirmed itself.
+
+- 17 AI-read invoices: 1 proved (as before), 0 wrong, 16 not proved.
+- 4 gaps fell away on 2 invoices (a grand total and a line quantity on each). Each of the two now has one gap left: one line without a PO line; one line without a quantity, amount or PO rate.
+- Not settled, as designed: two grand totals whose taxable total is missing or read by one reader only; one invoice where quantity and rate are both disagreed; tax amounts whose sum has no confirmed total.
