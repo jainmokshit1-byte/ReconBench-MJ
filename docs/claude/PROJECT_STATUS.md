@@ -45,7 +45,7 @@ Unit-level "working-verified" = offline suite passed this session; not proven on
 - Live test of 10 real invoices (1-2 Nov, records in work/live-test-20261101/): extraction (report 06) and Mapping (report 07) analysed; KI-010/KI-011 fixed and live (D118); Reconciliation analysis next.
 
 ## Next steps (max 5, highest value first)
-00. b23 is live (D131). The owner is re-uploading scans; when the AI has read them, re-run scripts/proof_shadow_report.py (read-only) and count the second-reading outcomes. Still open: the PO number re-read that disagreed, the "no PO line" gap (11 invoices), handwritten PO numbers (D-005); switch-on of the rule is the owner's decision.
+00. Third measurement done (14 Nov, after b23): box fix works live (second reading of the invoice number now agrees 2 of 2); still 1 of 17 proved, 0 wrong. Biggest blocker found: the PO and GRN files uploaded on 13 Nov evening (451 + 451 documents) are a columnar Tally register with no item lines; the owner needs to export them again as full vouchers, like the earlier files, remove the two files and upload the new ones. Then re-run scripts/proof_shadow_report.py. Still open: the PO number re-read that disagreed; 7 invoices whose PO number equals no PO in the app; handwritten PO numbers (D-005); switch-on of the rule is the owner's decision.
 0. b21 (D129): new Reconciliation; decide about the 40 unreferenced bucket objects; push to origin when the owner says.
 1. Owner's UI check of inv10 on Mapping (D118); then the Reconciliation analysis of the live test; write the step-10 record (b11, b12, root cause) and fix KI-006 when the owner picks it up.
 2. Exercise KI-008 end-to-end on beta once doc-4 reading succeeds.

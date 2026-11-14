@@ -93,3 +93,14 @@ Gaps per invoice: 2 gaps on 3 invoices, 4 on 2, 5 on 1, 10 on 1.
 - Second reading on the 10 new invoices: asked 3 times (invoice number 2, PO number 1), outcome `disagree` all 3 times, so it helped on none. Cause unknown: the crop text is not stored. The other anchors: date 10 of 10 and GSTIN 9 of 10 read the same by both readers; invoice number 7 same, 1 different; grand total 7 same, 3 different; PO number 1 same, 7 from OCR only (the AI gave none), 2 from the AI only.
 - Main gaps over the 16 (an invoice can have several): no PO line for an invoice line 11; invoice number on one reading 5; grand total on one reading 5; PO link missing or unsure 5 each; line link needs a person 4; totals do not close 3; readers disagree on a line quantity 3.
 - Cause of the 3 second-reading disagreements (14 Nov, read-only replay with the same page render): the AI's boxes came with the axes swapped, so the re-read cropped another part of the page. With the axes turned, both invoice numbers agree; the PO number still disagrees (cause not found). Over all stored AI answers, 27 of 28 pages came x-first. Fixed in code for new readings (`ai/vision.py:merge_page_answers`), not deployed.
+
+## Third run, 14 Nov 2026 (after b23, D131; read-only, counts only)
+- The owner removed and re-uploaded the 10 scans; all 10 were read by AI again (10 requests, all succeeded, 0 log errors). The worker logged a turned page on every one of the 10 answers (`vision_box_order`).
+- Second reading now: invoice number asked 2 times, `agree` 2 times (before the box fix: `disagree` 2 times). PO number asked once, still `disagree` (cause not found).
+- All AI-read invoices (17): 1 would go straight through, 16 not proved, 0 would be wrong. Same totals as the second run; "invoice number on one reading" fell from 5 to 3.
+- Why 11 invoices have a line with no PO line (per-invoice diagnostic, no values):
+  - 4 invoices have no PO link at all.
+  - 4 invoices are linked to a PO that was read without any lines. All 451 POs and all 451 GRNs of the files uploaded on 13 Nov evening have 0 lines; the 251 POs and 250 GRNs uploaded earlier all have lines.
+  - Cause: the two new files are a different Tally export. The earlier files hold full vouchers (`VOUCHER` with `ALLINVENTORYENTRIES.LIST`). The new ones are a columnar register (`DBC...` tags, one row per voucher with a total quantity and amount, no item rows). No parser can get item lines from them; they need to be exported again as vouchers.
+  - 3 invoices have an item that is not on the linked PO or an unsure item match.
+- PO numbers on the 17 AI-read invoices: 6 have none read in the header, 7 have one or more read but none equal to a PO number in the app (PO not uploaded, or misread; not told apart), 4 have every number equal to a PO in the app.
