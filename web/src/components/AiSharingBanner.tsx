@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { FileText, ScanText, ShieldCheck, Sparkles } from "lucide-react";
 
 import { getAiSharingSummary } from "../api/ai";
 import type { AiSharingSummary } from "../api/ai";
@@ -35,10 +35,6 @@ function textAssistText(summary: AiSharingSummary): string {
   return `Text assist: eligible document text is redacted and sent to ${provider}${model}.`;
 }
 
-function sharingText(summary: AiSharingSummary): string {
-  return [pageReadingText(summary), textAssistText(summary)].filter(Boolean).join(" ");
-}
-
 /** Shown on review screens whenever AI Assist is on; nothing is shown in rules-only mode. */
 export function AiSharingBanner() {
   const [summary, setSummary] = useState<AiSharingSummary | null>(null);
@@ -52,14 +48,19 @@ export function AiSharingBanner() {
   }, []);
 
   if (!summary || summary.mode === "rules_only") return null;
+  const pageReading = pageReadingText(summary);
   return (
     <div className="ai-sharing-banner" role="note" aria-label="AI external sharing notice">
-      <Sparkles size={15} aria-hidden="true" />
-      <div>
+      <div className="ai-sharing-head">
+        <span className="ai-sharing-icon"><Sparkles size={16} aria-hidden="true" /></span>
         <strong>AI Assist is on: {summary.mode_label}</strong>
-        <span>{sharingText(summary)} AI output is advisory; nothing changes a document, link or verdict until a person confirms it.</span>
-        {summary.status.label ? <small>Status: {summary.status.label}</small> : null}
+        {summary.status.label ? <span className="ai-sharing-status"><span className="ai-sharing-dot" aria-hidden="true" />{summary.status.label}</span> : null}
       </div>
+      <ul className="ai-sharing-rows">
+        {pageReading ? <li><ScanText size={15} aria-hidden="true" /><span>{pageReading}</span></li> : null}
+        <li><FileText size={15} aria-hidden="true" /><span>{textAssistText(summary)}</span></li>
+        <li className="ai-sharing-note"><ShieldCheck size={15} aria-hidden="true" /><span>AI output is advisory; nothing changes a document, link or verdict until a person confirms it.</span></li>
+      </ul>
     </div>
   );
 }

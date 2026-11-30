@@ -14,6 +14,8 @@ import {
 import { currentReaderPreview } from "../api/ai";
 import type { AiAutoVerifyFieldType, AiConsentPreview, AiMode, AiSettingsUpdate, AiSettingsView, AiUsage } from "../api/ai";
 import { useAuth } from "../auth/useAuth";
+import { gsap, motionAllowed } from "../theme/motion";
+import { AiProviderSection } from "./AiProviderSection";
 import { useAiProviders } from "./useAiProviders";
 
 type Settings = { view: AiSettingsView; etag: string };
@@ -56,12 +58,17 @@ export function AiAssistCard() {
   const { settings, loadError, reload: load, setSettings } = useAiProviders();
   const [open, setOpen] = useState(false);
 
+  const [providersOpen, setProvidersOpen] = useState(false);
+
   const view = settings?.view;
   const on = view !== undefined && view.mode !== "rules_only";
   return (
     <section className="panel assist-panel" aria-label="AI Assist">
-      <div className="assist-mark"><Sparkles size={17} aria-hidden="true" /></div>
-      <div className="panel-kicker">OPTIONAL ASSIST</div>
+      <div className="assist-head">
+        <div className="assist-mark"><Sparkles size={18} aria-hidden="true" /></div>
+        <div className="assist-state" role="status" aria-label="AI Assist status"><span className="state-dot" /> {view ? view.status.label : "…"}</div>
+      </div>
+      <div className="panel-kicker">Optional assist</div>
       <h2>AI Assist</h2>
       {loadError ? <p role="alert">{loadError}</p> : (
         <p>
@@ -70,12 +77,49 @@ export function AiAssistCard() {
             : "Rules-only mode is active. AI Assist can add advisory suggestions once a manager chooses a Gemini model, enters a key and consents to what is sent."}
         </p>
       )}
-      {canManage ? (
-        <button className="text-button" type="button" disabled={!settings} onClick={() => setOpen(true)}>Manage AI Assist <ArrowRight size={15} /></button>
-      ) : <small className="ai-card-readonly">Only managers can change AI Assist.</small>}
-      <div className="assist-state" role="status" aria-label="AI Assist status"><span className="state-dot" /> {view ? view.status.label : "…"}</div>
+      {view ? (
+        <ul className="assist-providers" aria-label="AI provider connections">
+          {view.providers.map((card) => (
+            <li key={card.provider}>
+              <span className={`provider-dot is-${card.connection.state === "connected" ? "connected" : card.connection.state === "error" ? "error" : "idle"}`} aria-hidden="true" />
+              <span>{card.provider === "vllm" ? "Company server" : "Google Gemini"}</span>
+              <small>{card.connection.state === "connected" ? "Connected" : card.connection.state === "error" ? "Error" : "Not connected"}</small>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="assist-actions">
+        {canManage ? (
+          <button className="button button-soft" type="button" disabled={!settings} onClick={() => setOpen(true)}>Manage AI Assist <ArrowRight size={15} /></button>
+        ) : <small className="ai-card-readonly">Only managers can change AI Assist.</small>}
+        <button className="button" type="button" onClick={() => setProvidersOpen(true)}>AI providers</button>
+      </div>
+      {providersOpen ? <AiProvidersSheet onClose={() => setProvidersOpen(false)} /> : null}
       {open && settings ? <AiAssistDialog settings={settings} onChange={setSettings} onReload={load} onClose={() => setOpen(false)} /> : null}
     </section>
+  );
+}
+
+/** Right-hand sheet holding the full provider section, so Home stays calm. */
+function AiProvidersSheet({ onClose }: { onClose: () => void }) {
+  const sheetRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", close);
+    if (sheetRef.current && motionAllowed()) gsap.fromTo(sheetRef.current, { xPercent: 6, autoAlpha: 0 }, { xPercent: 0, autoAlpha: 1, duration: 0.45, ease: "power3.out" });
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose]);
+  return createPortal(
+    <div className="sheet-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="sheet" role="dialog" aria-modal="true" aria-labelledby="ai-providers-sheet-title" ref={sheetRef}>
+        <div className="sheet-head">
+          <div><div className="panel-kicker">AI Assist</div><h2 id="ai-providers-sheet-title">AI providers</h2></div>
+          <button className="icon-button" type="button" aria-label="Close AI providers" onClick={onClose}><X size={18} /></button>
+        </div>
+        <div className="sheet-body"><AiProviderSection /></div>
+      </section>
+    </div>,
+    document.body,
   );
 }
 

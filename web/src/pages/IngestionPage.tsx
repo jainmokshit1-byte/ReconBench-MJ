@@ -8,10 +8,14 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleHelp,
+  ClipboardList,
+  Copy,
   FileInput,
   FileText,
   FolderUp,
   LoaderCircle,
+  PackageCheck,
+  ReceiptText,
   RefreshCw,
   TriangleAlert,
   Upload,
@@ -111,6 +115,22 @@ function statusLabel(status: string): string {
   return labels[status] ?? status.replaceAll("_", " ");
 }
 
+/** Counts of root files by what they need next, for the chips above the file table. */
+function fileStats(files: IngestionFile[]): Array<[string, number, string]> {
+  const live = files.filter((file) => file.status !== "removed");
+  const review = live.filter((file) => file.stage === "needs_review" || file.status === "partial").length;
+  const failed = live.filter((file) => file.status === "failed" || file.stage === "ai_failed").length;
+  const working = live.filter((file) => PROCESSING_STATUSES.has(file.status) || file.stage === "waiting_for_ai" || file.stage === "reading_with_ai").length;
+  const ready = live.filter((file) => file.stage === "ready" || (file.status === "parsed" && !file.stage)).length;
+  return [["Ready", ready, "green"], ["To review", review, "amber"], ["In progress", working, "blue"], ["Failed", failed, "red"]];
+}
+
+/** File names can arrive URL-encoded ("My%20Invoice.pdf"); show them as people wrote them. */
+function readableName(name: string): string {
+  if (!name.includes("%")) return name;
+  try { return decodeURIComponent(name); } catch { return name; }
+}
+
 function statusClass(status: string): string {
   if (status === "parsed") return "status-chip status-success";
   if (status === "partial" || status === "staged") return "status-chip status-warning";
@@ -162,9 +182,9 @@ function UploadZoneCard({
   };
 
   return (
-    <section className="ingestion-zone-card" aria-labelledby={`zone-${zone.id}`}>
+    <section className="ingestion-zone-card" data-zone={zone.id} aria-labelledby={`zone-${zone.id}`}>
       <div className="ingestion-zone-heading">
-        <span className="zone-icon"><FileInput size={18} aria-hidden="true" /></span>
+        <span className="zone-icon">{zone.id === "po" ? <ClipboardList size={18} aria-hidden="true" /> : zone.id === "grn" ? <PackageCheck size={18} aria-hidden="true" /> : <ReceiptText size={18} aria-hidden="true" />}</span>
         <div><h2 id={`zone-${zone.id}`}>{zone.title}</h2><p>{zone.description}</p></div>
       </div>
       <div
@@ -691,18 +711,26 @@ export function IngestionPage() {
           <ul>
             {holds.map((hold) => (
               <li key={hold.id} className="ingestion-duplicate-hold">
-                <strong>{hold.file_name}{hold.doc_no ? ` · ${hold.doc_no}` : ""}</strong>
-                <span>{hold.kind === "duplicate" ? "Duplicate of" : "Possible duplicate of"} INV {hold.original_doc_no ?? "without number"}{hold.original_file_name ? ` (from ${hold.original_file_name})` : ""}</span>
-                <small>{DUPLICATE_REASON_TEXT[hold.reason] ?? hold.reason.replaceAll("_", " ")}</small>
-                {hold.original_batch_id ? <button className="text-button" type="button" onClick={() => setBatchId(hold.original_batch_id)}>Open the original</button> : null}
-                {canUpload ? (
-                  <span className="ingestion-duplicate-actions">
-                    <button className="button button-primary" type="button" disabled={busy} onClick={() => void decideHold(hold, "discard")}>Discard</button>
-                    {hold.kind === "duplicate"
-                      ? <button className="button" type="button" disabled={busy} onClick={() => void decideHold(hold, "replace")}>Replace with this file</button>
-                      : <button className="button" type="button" disabled={busy} onClick={() => void decideHold(hold, "keep")}>Keep as new</button>}
-                  </span>
-                ) : null}
+                <span className="duplicate-hold-icon" aria-hidden="true"><Copy size={16} /></span>
+                <div className="duplicate-hold-body">
+                  <div className="duplicate-hold-title">
+                    <strong title={readableName(hold.file_name)}>{readableName(hold.file_name)}</strong>
+                    {hold.doc_no ? <span className="duplicate-hold-docno">{hold.doc_no}</span> : null}
+                  </div>
+                  <span className="duplicate-hold-match">{hold.kind === "duplicate" ? "Duplicate of" : "Possible duplicate of"} INV {hold.original_doc_no ?? "without number"}{hold.original_file_name ? ` (from ${readableName(hold.original_file_name)})` : ""}</span>
+                  <small>{DUPLICATE_REASON_TEXT[hold.reason] ?? hold.reason.replaceAll("_", " ")}</small>
+                </div>
+                <div className="duplicate-hold-actions">
+                  {hold.original_batch_id ? <button className="text-button" type="button" onClick={() => setBatchId(hold.original_batch_id)}>Open the original</button> : null}
+                  {canUpload ? (
+                    <span className="ingestion-duplicate-actions">
+                      <button className="button" type="button" disabled={busy} onClick={() => void decideHold(hold, "discard")}>Discard</button>
+                      {hold.kind === "duplicate"
+                        ? <button className="button button-primary" type="button" disabled={busy} onClick={() => void decideHold(hold, "replace")}>Replace with this file</button>
+                        : <button className="button button-primary" type="button" disabled={busy} onClick={() => void decideHold(hold, "keep")}>Keep as new</button>}
+                    </span>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>
@@ -775,6 +803,9 @@ export function IngestionPage() {
             <div className="panel-heading file-panel-heading">
               <div><div className="panel-kicker">BATCH FILES · {selectedBatchLabel}</div><h2>File processing</h2><p>Latest server status is refreshed every {Math.max(1, Math.round(pollInterval / 1000))} seconds. A refresh after sign-in restores saved progress.</p></div>
               <div className="file-panel-counts"><strong>{doneCount} / {progressRows.length}</strong><span>files complete</span></div>
+            </div>
+            <div className="file-stat-row" aria-label="Files by status">
+              {fileStats(rootFiles).map(([label, count, tone]) => <span className="file-stat" data-tone={tone} key={label}><span className="file-stat-dot" aria-hidden="true" />{label}<strong>{count}</strong></span>)}
             </div>
             <div className="batch-progress-track" role="progressbar" aria-label="Batch processing progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}><span style={{ width: `${progressPercent}%` }} /></div>
             <div className="ingestion-table-wrap">

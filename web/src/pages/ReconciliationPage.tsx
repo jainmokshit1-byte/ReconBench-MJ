@@ -106,8 +106,8 @@ export const CaseTableRow = memo(function CaseTableRow({ item, virtualIndex, isS
         <strong>{item.invoice_no ?? item.canonical_doc_no ?? "Invoice number unavailable"}</strong>
       </td>
       <td title={item.invoice_date ?? "Date unavailable"}>{displayDate(item.invoice_date)}</td>
-      <td title={item.po_nos.join(", ")}>{item.po_nos.length ? item.po_nos.join(", ") : "—"}</td>
-      <td title={item.grn_nos.join(", ")}>{item.grn_nos.length ? item.grn_nos.join(", ") : "—"}</td>
+      <td title={item.po_nos.join(", ")}><span className="cell-clamp">{item.po_nos.length ? item.po_nos.join(", ") : "—"}</span></td>
+      <td title={item.grn_nos.join(", ")}><span className="cell-clamp">{item.grn_nos.length ? item.grn_nos.join(", ") : "—"}</span></td>
       <td title="Invoice taxable value">{amount(item.invoice_taxable)}</td>
       <td title="Expected taxable value (billed quantity × PO rate)">{amount(item.expected_taxable)}</td>
       <td title="Invoice taxable − expected taxable">{amount(item.variance)}</td>
@@ -280,7 +280,7 @@ export function ReconciliationPage() {
   const rowVirtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => tableWrapRef.current,
-    estimateSize: () => 36,
+    estimateSize: () => 44,
     overscan: 4,
     getItemKey: getCaseKey,
   });
@@ -645,7 +645,7 @@ export function ReconciliationPage() {
 
       {kpis ? (
         <section className="recon-kpis" aria-label="Period KPI summary">
-          {([["Invoices", kpis["invoice_count"]], ["Matched %", kpis["matched_pct"]], ["Pending", kpis["pending_count"]], ["Exceptions", kpis["exception_count"]], ["Unlinked", kpis["unlinked_count"]], ["At risk", amount(kpis["at_risk_total"])], ["GRNI", amount(kpis["grni_total"])]] as Array<[string, unknown]>).map(([name, value]) => <div className="panel recon-kpi" key={name}><span>{name}</span><strong>{value === null || value === undefined ? "—" : String(value)}</strong></div>)}
+          {([["Invoices", kpis["invoice_count"]], ["Matched %", kpis["matched_pct"]], ["Pending", kpis["pending_count"]], ["Exceptions", kpis["exception_count"]], ["Unlinked", kpis["unlinked_count"]], ["At risk", amount(kpis["at_risk_total"])], ["GRNI", amount(kpis["grni_total"])]] as Array<[string, unknown]>).map(([name, value]) => <div className="panel recon-kpi" data-kind={name === "At risk" || name === "GRNI" ? "money" : "count"} key={name}><span>{name}</span><strong>{value === null || value === undefined ? "—" : String(value)}</strong></div>)}
         </section>
       ) : null}
 

@@ -1,5 +1,5 @@
 import { ArrowRight, LockKeyhole } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 
@@ -28,6 +28,14 @@ function retryMessage(seconds: number): string {
 }
 
 export function LoginPage() {
+  // The sign-in screen is always shown in the light theme; the chosen theme returns after sign-in.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.dataset["theme"];
+    root.dataset["theme"] = "light";
+    return () => { if (previous) root.dataset["theme"] = previous; };
+  }, []);
+
   const location = useLocation();
   const navigate = useNavigate();
   const { user, expired, signIn } = useAuth();
@@ -72,7 +80,6 @@ export function LoginPage() {
   return (
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
-        <div className="brand-mark login-mark" aria-hidden="true">R</div>
         <div className="login-eyebrow">RECONBENCH</div>
         <h1 id="login-title">Sign in to your workspace</h1>
         <p>Use your workspace account to continue.</p>
