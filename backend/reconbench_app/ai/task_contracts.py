@@ -18,6 +18,9 @@ RUN_AI_REQUEST = "reconbench.ai.run_request"
 AI_TASK_NAMES = (RUN_AI_REQUEST,)
 CONSENSUS_QUEUE = "parse"
 RUN_CONSENSUS = "reconbench.process_consensus"
+RULES_FALLBACK_QUEUE = "mapping"
+RULES_FALLBACK = "reconbench.rules_fallback"
+"""D-017: the follow-up of a failed AI reading that fell back to its rules reading."""
 
 
 class AiTaskNotExecutableHere(RuntimeError):
@@ -44,6 +47,17 @@ def register_ai_task_declarations(app: App) -> dict[str, Any]:
     return {RUN_AI_REQUEST: run_request}
 
 
+def register_rules_fallback_task_declaration(app: App) -> Any:
+    """Declare the general worker's fallback follow-up in the AI worker (D-017)."""
+
+    @app.task(name=RULES_FALLBACK, queue=RULES_FALLBACK_QUEUE)
+    def rules_fallback(workspace_id: str, document_id: str) -> None:
+        del workspace_id, document_id
+        raise AiTaskNotExecutableHere(RULES_FALLBACK)
+
+    return rules_fallback
+
+
 def register_consensus_task_declaration(app: App) -> Any:
     """Declare the parse-queue follow-up in the AI worker for atomic deferral."""
 
@@ -60,9 +74,12 @@ __all__ = [
     "AI_TASK_NAMES",
     "CONSENSUS_QUEUE",
     "RUN_AI_REQUEST",
+    "RULES_FALLBACK",
+    "RULES_FALLBACK_QUEUE",
     "RUN_CONSENSUS",
     "AiTaskNotExecutableHere",
     "register_ai_task_declarations",
     "register_consensus_task_declaration",
+    "register_rules_fallback_task_declaration",
     "run_request_kwargs",
 ]

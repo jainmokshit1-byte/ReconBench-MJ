@@ -838,6 +838,13 @@ class ConsensusService:
                     finished_at=sa.func.now(),
                 )
             )
+            if result_version_id is not None:
+                # D-016: values the AI and the OCR reading read the same need no click.
+                from reconbench_app.ingestion import auto_verify_agreeing_ai_values
+
+                auto_verify_agreeing_ai_values(
+                    connection, workspace_id, cast(UUID, document_row["id"])
+                )
             if result_version_id is not None and self.enqueue_followup is not None:
                 self.enqueue_followup(
                     connection,

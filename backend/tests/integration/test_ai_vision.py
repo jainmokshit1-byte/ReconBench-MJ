@@ -190,6 +190,13 @@ class World:
     queue: _FakeQueue
 
 
+@pytest.fixture(autouse=True)
+def _d011_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests cover the D-011 flow (a failed reading waits for Retry or Read with
+    # rules); since D-017 a failure falls back to rules at once unless this is off.
+    monkeypatch.setattr(reading_state, "RULES_FALLBACK", False)
+
+
 def _seed(
     connection: Connection, public_key: SealingPublicKey, *, mode: str, vision_on: bool
 ) -> tuple[UUID, UUID]:
@@ -766,12 +773,25 @@ def test_the_ai_reading_becomes_the_current_version_with_crop_provenance(
     assert ai_evidence
     # Every AI value: its call, unverified, below the review floor (PD-2a, MG-2, MG-10).
     assert all(row["ai_call_id"] is not None for row in ai_evidence)
-    assert all(row["verification"] == "none" for row in ai_evidence)
+    # The merge writes every AI value unverified; D-016 then adds one ``system_check`` row
+    # beside each value the OCR reading read the same, never in place of the merge's row.
+    merged = [row for row in ai_evidence if row["verification"] == "none"]
+    checked = [row for row in ai_evidence if row["verification"] == "system_check"]
+    assert merged and len(merged) + len(checked) == len(ai_evidence)
+    merged_keys = {(row["doc_line_id"], row["field_name"]) for row in merged}
+    assert all((row["doc_line_id"], row["field_name"]) in merged_keys for row in checked)
+    assert all(row["verified_by"] is None for row in checked)
     assert all(row["confidence"] < Decimal("0.70") for row in ai_evidence)
     # The document page names the provider and lists the AI values beside OCR (PD-4d).
     page = world.client.get(f"/api/v1/documents/{document_id}").json()
     assert page["reading_provider"] == "gemini"
-    assert page["ai_values"] and all(item["verified"] is False for item in page["ai_values"])
+    # D-016: a value is verified without a click exactly when the OCR reading read the same.
+    assert page["ai_values"]
+    assert all(
+        item["verified"] is item["agrees"] or (item["agrees"] and not item["verified"])
+        for item in page["ai_values"]
+    )
+    assert not any(item["verified"] and not item["agrees"] for item in page["ai_values"])
     [after_page] = _page_rows(engine, world)
     assert after_page["image"] is None and after_page["purged_at"] is not None
     with engine.connect() as connection:

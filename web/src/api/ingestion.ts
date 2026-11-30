@@ -228,13 +228,13 @@ export async function getIngestionClientConfig(): Promise<IngestionClientConfig>
         maxFileBytes:
           typeof fileMb === "number" && Number.isFinite(fileMb) && fileMb >= 1 && fileMb <= 4096
             ? fileMb * 1024 * 1024
-            : 25 * 1024 * 1024,
+            : 50 * 1024 * 1024,
       };
     }
   } catch {
-    // The Plan's two-second poll and 25 MB default remain safe fallbacks.
+    // The Plan's two-second poll and 50 MB default remain safe fallbacks.
   }
-  return { pollIntervalMs: 2000, maxFileBytes: 25 * 1024 * 1024 };
+  return { pollIntervalMs: 2000, maxFileBytes: 50 * 1024 * 1024 };
 }
 
 export function fileContentUrl(fileId: string): string {

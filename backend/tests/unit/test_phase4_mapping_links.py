@@ -1319,7 +1319,7 @@ def test_a_document_with_any_ai_read_value_is_never_system_checked() -> None:
     assert not result.field_verifications
 
 
-def test_only_a_person_verifies_an_ai_read_anchor() -> None:
+def test_a_person_or_the_ocr_agreement_verifies_an_ai_read_anchor() -> None:
     invoice = _source(169, _document(_invoice_xml("INV-AI-169"), DocType.INVOICE))
     grn = _verify_header_reference(
         _verify_header_reference(
@@ -1356,7 +1356,9 @@ def test_only_a_person_verifies_an_ai_read_anchor() -> None:
         LinkState.AUTO
     }
     for origin, source in _AI_READ:
-        assert states(origin, source, FieldVerification.SYSTEM_CHECK) == {LinkState.SUGGESTED}
+        # D-016: a system check on an AI value means the OCR reading read the same.
+        assert states(origin, source, FieldVerification.SYSTEM_CHECK) == {LinkState.AUTO}
+        assert states(origin, source, FieldVerification.NONE) == {LinkState.SUGGESTED}
         assert states(origin, source, FieldVerification.USER) == {LinkState.AUTO}
 
 

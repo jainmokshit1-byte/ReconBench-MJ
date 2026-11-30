@@ -19,12 +19,14 @@ from procrastinate.manager import JobManager
 from procrastinate.retry import RetryDecision, RetryStrategy
 from sqlalchemy.engine import Connection, Engine, make_url
 
-from reconbench_app import purge
+from reconbench_app import job_maintenance, purge, reading_state
 from reconbench_app.ai.consensus import ConsensusService
 from reconbench_app.ai.enqueue import AiHookEnqueuer
 from reconbench_app.ai.limits import load_limits
 from reconbench_app.ai.task_contracts import (
     CONSENSUS_QUEUE,
+    RULES_FALLBACK,
+    RULES_FALLBACK_QUEUE,
     RUN_AI_REQUEST,
     RUN_CONSENSUS,
     register_ai_task_declarations,
@@ -48,7 +50,14 @@ from reconbench_app.vendor_resolution import VendorResolutionService
 from reconbench_app.worker_control import run_controlled_worker
 
 # The "ai" queue is consumed only by the dedicated AI worker process.
-GENERAL_WORKER_QUEUES = ("ingest", "parse", "mapping", "reconcile", "exports")
+GENERAL_WORKER_QUEUES = (
+    "ingest",
+    "parse",
+    "mapping",
+    "reconcile",
+    "exports",
+    job_maintenance.MAINTENANCE_QUEUE,
+)
 MAX_INFRASTRUCTURE_ATTEMPTS = 4  # One initial attempt plus three infrastructure retries.
 # A user-started reconciliation run is fetched before waiting ledger and mapping jobs on
 # the shared worker (Procrastinate fetches the highest priority first, then oldest).
@@ -152,6 +161,18 @@ class ProcrastinateJobQueue(QueuePort):
                 "po_document_id": str(po_document_id),
             },
             queueing_lock=f"recompute_po:{workspace_id}:{po_document_id}",
+        )
+
+    def enqueue_rules_fallback(
+        self, *, workspace_id: UUID, document_id: UUID, connection: Connection
+    ) -> int:
+        """The follow-up of a failed AI reading that fell back to rules (D-017)."""
+
+        return self._defer(
+            "rules_fallback",
+            connection=connection,
+            task_kwargs={"workspace_id": str(workspace_id), "document_id": str(document_id)},
+            queueing_lock=f"rules_fallback:{document_id}",
         )
 
     def enqueue_dirty_scopes(self, *, workspace_id: UUID, connection: Connection) -> int:
@@ -581,6 +602,16 @@ def register_ingestion_tasks(
         export_service.build_export(UUID(export_id))
 
     @task_app.task(
+        name=RULES_FALLBACK,
+        queue=RULES_FALLBACK_QUEUE,
+        retry=_INFRASTRUCTURE_RETRY,
+        pass_context=True,
+    )
+    def rules_fallback(context: JobContext, workspace_id: str, document_id: str) -> None:
+        del context
+        service.follow_up_rules_fallback(UUID(workspace_id), UUID(document_id))
+
+    @task_app.task(
         name="reconbench.purge_objects",
         queue="exports",
         retry=_INFRASTRUCTURE_RETRY,
@@ -592,8 +623,34 @@ def register_ingestion_tasks(
         if failed:
             raise OSError(f"{len(failed)} stored objects could not be deleted")
 
+    @task_app.periodic(cron=job_maintenance.JOB_CLEANUP_CRON, periodic_id="job-cleanup")
+    @task_app.task(
+        name="reconbench.remove_old_jobs",
+        queue=job_maintenance.MAINTENANCE_QUEUE,
+        pass_context=True,
+    )
+    async def remove_old_jobs(context: JobContext, timestamp: int) -> None:
+        del context, timestamp
+        await job_maintenance.remove_old_jobs(task_app.job_manager)
+
+    @task_app.periodic(cron=job_maintenance.STALLED_JOB_CRON, periodic_id="stalled-jobs")
+    @task_app.task(
+        name="reconbench.retry_stalled_jobs",
+        queue=job_maintenance.MAINTENANCE_QUEUE,
+        pass_context=True,
+    )
+    async def retry_stalled_jobs(context: JobContext, timestamp: int) -> None:
+        del context, timestamp
+        await job_maintenance.retry_stalled_jobs(
+            task_app.job_manager,
+            queues=[q for q in GENERAL_WORKER_QUEUES if q != job_maintenance.MAINTENANCE_QUEUE],
+            max_attempts=MAX_INFRASTRUCTURE_ATTEMPTS,
+        )
+
     task_registry.update(
         {
+            "remove_old_jobs": remove_old_jobs,
+            "retry_stalled_jobs": retry_stalled_jobs,
             "ingest_file": ingest_file,
             "parse_file": parse_file,
             "prepare_vision_pages": prepare_vision_pages,
@@ -606,9 +663,17 @@ def register_ingestion_tasks(
             "evaluate_cases": evaluate_cases,
             "build_export": build_export,
             "purge_objects": purge_objects,
+            "rules_fallback": rules_fallback,
             **register_ai_task_declarations(task_app),
         }
     )
+
+    def queue_rules_fallback(connection: Connection, workspace_id: UUID, document_id: UUID) -> None:
+        queue.enqueue_rules_fallback(
+            workspace_id=workspace_id, document_id=document_id, connection=connection
+        )
+
+    reading_state.set_fallback_hook(queue_rules_fallback)
     return task_app, queue
 
 

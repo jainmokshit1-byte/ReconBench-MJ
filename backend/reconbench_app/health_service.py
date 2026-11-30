@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -16,11 +16,14 @@ from alembic.script import ScriptDirectory
 from pydantic import BaseModel, ConfigDict, Field
 from reconbench_core.version import ENGINE_VERSION
 
+from reconbench_app.ai.connection_state import State as ProviderConnectionState
+from reconbench_app.ai.ledger import RequestState
 from reconbench_app.ai.provider_connection import ProviderConnectionService
 from reconbench_app.ai.settings_service import AiSettingsService
 from reconbench_app.authorization import ActorContext, requires
 from reconbench_app.configuration import ConfigurationService
 from reconbench_app.db.metadata import metadata
+from reconbench_app.job_maintenance import JOB_RETENTION_HOURS
 from reconbench_app.settings import Settings
 
 logger = structlog.get_logger(__name__)
@@ -52,7 +55,7 @@ class AiProviderHealth(BaseModel):
     enabled: bool
     model: str | None = None
     base_url: str | None = None
-    connection_state: str
+    connection_state: ProviderConnectionState
     reason_code: str | None = None
     checked_at: str | None = None
     connected_at: str | None = None
@@ -386,7 +389,10 @@ class HealthService:
                     severity="warning",
                     component="workers",
                     title="Failed background jobs detected",
-                    description=(f"{job_counts['failed']} background jobs failed in queue."),
+                    description=(
+                        f"{job_counts['failed']} background job(s) failed in the last "
+                        f"{JOB_RETENTION_HOURS // 24} days."
+                    ),
                     action_hint=("Review worker logs or retry failed files on Ingestion / Health."),
                 )
             )
@@ -398,6 +404,7 @@ class HealthService:
                 "active_workers": active_workers_count,
                 "last_heartbeat": last_worker_heartbeat,
                 "job_counts": job_counts,
+                "job_retention_hours": JOB_RETENTION_HOURS,
                 "ai_workers": ai_workers,
             },
             message=f"{active_workers_count} active worker(s)"
@@ -431,7 +438,7 @@ class HealthService:
                     enabled=bool(p.get("enabled")),
                     model=p.get("model"),
                     base_url=p.get("base_url"),
-                    connection_state=str(conn_info.get("state") or "not_connected"),
+                    connection_state=conn_info.get("state") or "not_connected",
                     reason_code=conn_info.get("reason_code"),
                     checked_at=_to_iso(conn_info.get("checked_at")),
                     connected_at=_to_iso(conn_info.get("connected_at")),
@@ -440,7 +447,7 @@ class HealthService:
                     key_hint=key_info.get("hint"),
                 )
                 ai_providers_list.append(card_obj)
-                if card_obj.connection_state == "failed":
+                if card_obj.enabled and card_obj.connection_state == "error":
                     issues.append(
                         HealthIssue(
                             severity="warning",
@@ -483,15 +490,13 @@ class HealthService:
                         .group_by(req_tbl.c.request_state)
                     ).fetchall()
 
-                    total_reqs = 0
-                    success_reqs = 0
-                    failed_reqs = 0
-                    for state, count in req_counts:
-                        total_reqs += int(count)
-                        if state == "finished":
-                            success_reqs += int(count)
-                        elif state == "failed":
-                            failed_reqs += int(count)
+                    # ai_request_state_ck keeps request_state within RequestState.
+                    by_state: dict[RequestState, int] = {
+                        cast(RequestState, state): int(count) for state, count in req_counts
+                    }
+                    total_reqs = sum(by_state.values())
+                    success_reqs = by_state.get("succeeded", 0)
+                    failed_reqs = by_state.get("failed", 0)
 
                     # Recent AI errors
                     recent_err_rows = (

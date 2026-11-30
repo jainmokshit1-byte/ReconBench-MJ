@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from reconbench_core.extraction.extract import accept_date
 from reconbench_core.extraction.merge import CROSS_CHECK_KEY
 from reconbench_core.extraction.pages import split_pages
+from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
     align_lines as align_vision_lines,
 )
@@ -5591,6 +5592,65 @@ class IngestionService:
         return self.get_document(actor.workspace_id, document_id)
 
     @requires("files.upload")
+    def follow_up_rules_fallback(self, workspace_id: UUID, document_id: UUID) -> bool:
+        """After a failed AI reading fell back to rules (D-017): what "Read with rules" queues.
+
+        Vendor resolution (it queues link matching), the PO ledger for a PO, and the
+        invoice's reconciliation scope. Nothing happens when the document is no longer
+        ``ready`` or was withdrawn. Returns whether anything was queued.
+        """
+
+        document_table = metadata.tables["document"]
+        version_table = metadata.tables["document_version"]
+        with self.engine.begin() as connection:
+            row = (
+                connection.execute(
+                    sa.select(
+                        document_table.c.doc_type,
+                        document_table.c.reading_state,
+                        version_table.c.source_file_id,
+                    )
+                    .join(
+                        version_table,
+                        sa.and_(
+                            version_table.c.workspace_id == document_table.c.workspace_id,
+                            version_table.c.id == document_table.c.current_version_id,
+                        ),
+                    )
+                    .where(
+                        document_table.c.workspace_id == workspace_id,
+                        document_table.c.id == document_id,
+                        document_table.c.withdrawn_at.is_(None),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or row["reading_state"] != reading_state.READY:
+                return False
+            if row["source_file_id"] is not None:
+                self.queue.enqueue(
+                    "resolve_vendors",
+                    file_id=cast(UUID, row["source_file_id"]),
+                    connection=connection,
+                )
+            if row["doc_type"] == "po":
+                enqueue_recompute = getattr(self.queue, "enqueue_recompute_po", None)
+                if enqueue_recompute is not None:
+                    enqueue_recompute(
+                        workspace_id=workspace_id, po_document_id=document_id, connection=connection
+                    )
+            if row["doc_type"] == "invoice":
+                self._mark_dirty_scope(
+                    connection,
+                    workspace_id=workspace_id,
+                    scope_kind="invoice",
+                    scope_id=document_id,
+                    reason="AI reading failed; invoice read with rules (D-017)",
+                )
+        return True
+
+    @requires("files.upload")
     def reread_with_rules(
         self, actor: ActorContext, document_id: UUID, *, expected_version: int
     ) -> dict[str, Any] | None:
@@ -7416,7 +7476,8 @@ def _ai_values(
                 "value_text": row["value_text"],
                 "ocr_value_text": ocr_value,
                 "agrees": _values_agree(row["value_text"], ocr_value),
-                "verified": row["verification"] == FieldVerification.USER.value,
+                "verified": row["verification"]
+                in {FieldVerification.USER.value, FieldVerification.SYSTEM_CHECK.value},
                 "page": row["page"],
                 "bbox": row["bbox"],
             }
@@ -7425,6 +7486,132 @@ def _ai_values(
         values,
         key=lambda item: (item["line_no"] is not None, item["line_no"] or 0, item["field_name"]),
     )
+
+
+# D-016: names whose value is a document or order number. A letter/digit look-alike in
+# one (O/0, I/1, S/5) can be misread the same way by both readers, so it keeps its click.
+_NUMBER_FIELDS = frozenset({"doc_no", "po_refs", "grn_refs", "po_ref", "irn"})
+# The linker keeps its own check of references on AI-read documents and would reset a
+# system check here at once (links.py system-checked references); they keep their click.
+_LINKER_OWNED_FIELDS = frozenset({"po_refs", "po_ref", "grn_refs"})
+AUTO_VERIFY_AGREEING = True
+"""D-016 switch: ``False`` restores PD-2a (only a person verifies a value read by AI)."""
+
+
+def _merge_key(item: Mapping[str, Any]) -> str:
+    if item["line_no"] is None:
+        return f"header:{item['field_name']}"
+    return f"line:{item['line_no']}:{item['field_name']}"
+
+
+def auto_verify_agreeing_ai_values(
+    connection: Connection, workspace_id: UUID, document_id: UUID
+) -> int:
+    """Verify, as a system check, the AI values the OCR reading of the same file read the same.
+
+    D-016 (owner, 16 Nov 2026): two independent readers that read the same value are
+    trusted without a click; across 371 such agreements on the bench neither reader was
+    ever wrong with the other. Kept for a person: values the readers disagree on, values
+    only one reader read, and a number field holding a letter/digit look-alike. Each
+    verified value gets one new ``system_check`` evidence row (``verified_by`` stays
+    empty); the value and the document version are unchanged. Returns the count.
+    """
+
+    document_table = metadata.tables["document"]
+    version_table = metadata.tables["document_version"]
+    line_table = metadata.tables["doc_line"]
+    evidence_table = metadata.tables["field_evidence"]
+    document = (
+        connection.execute(
+            sa.select(document_table).where(
+                document_table.c.workspace_id == workspace_id,
+                document_table.c.id == document_id,
+                document_table.c.withdrawn_at.is_(None),
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        document is None
+        or document["current_version_id"] is None
+        or document["doc_type"] not in _AI_VERIFY_DOC_TYPES
+    ):
+        return 0
+    version_id = cast(UUID, document["current_version_id"])
+    version = (
+        connection.execute(
+            sa.select(version_table).where(
+                version_table.c.workspace_id == workspace_id, version_table.c.id == version_id
+            )
+        )
+        .mappings()
+        .one()
+    )
+    lines = (
+        connection.execute(
+            sa.select(line_table.c.id, line_table.c.line_no).where(
+                line_table.c.workspace_id == workspace_id,
+                line_table.c.document_version_id == version_id,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    line_ids = [row["id"] for row in lines]
+    evidences = (
+        connection.execute(
+            sa.select(*evidence_table.c).where(
+                evidence_table.c.workspace_id == workspace_id,
+                sa.or_(
+                    evidence_table.c.document_version_id == version_id,
+                    evidence_table.c.doc_line_id.in_(line_ids) if line_ids else sa.false(),
+                ),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    if not AUTO_VERIFY_AGREEING:
+        return 0
+    # The merge's own verdict, not a re-comparison: it pairs each AI line with its OCR line
+    # (``align_lines``), while the line numbers of the two readings need not match.
+    header_extras = (version["extras"] or {}).get("header", {}) if version["extras"] else {}
+    agreed = {
+        str(entry.get("field"))
+        for entry in header_extras.get(CROSS_CHECK_KEY, ())
+        if isinstance(entry, Mapping) and entry.get("outcome") == "agree"
+    }
+    chosen = [
+        item
+        for item in _ai_values(
+            connection,
+            workspace_id,
+            document_id=document_id,
+            version=cast(Mapping[str, Any], version),
+            lines=cast(Sequence[Mapping[str, Any]], lines),
+            evidences=cast(Sequence[Mapping[str, Any]], evidences),
+        )
+        if not item["verified"]
+        and _merge_key(item) in agreed
+        and item["field_name"] not in _LINKER_OWNED_FIELDS
+        and not (
+            item["field_name"] in _NUMBER_FIELDS and has_lookalike(str(item["value_text"] or ""))
+        )
+    ]
+    latest = _latest_evidence(cast(Sequence[Mapping[str, Any]], evidences))
+    for item in chosen:
+        owner = (version_id, None) if item["line_id"] is None else (None, item["line_id"])
+        row = dict(latest[(*owner, item["field_name"])])
+        row.update(
+            id=new_id(),
+            verification=FieldVerification.SYSTEM_CHECK.value,
+            verified_by=None,
+            verified_at=sa.func.now(),
+        )
+        row.pop("created_at", None)
+        connection.execute(sa.insert(evidence_table).values(**row))
+    return len(chosen)
 
 
 def _field_text(value: Any) -> str:

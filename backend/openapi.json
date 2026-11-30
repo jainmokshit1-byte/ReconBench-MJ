@@ -191,6 +191,11 @@
             "title": "Connected At"
           },
           "connection_state": {
+            "enum": [
+              "not_connected",
+              "connected",
+              "error"
+            ],
             "title": "Connection State",
             "type": "string"
           },
@@ -3937,8 +3942,26 @@
             "title": "Pending Ageing Days",
             "type": "integer"
           },
+          "proof_by_match": {
+            "default": "on",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Proof By Match",
+            "type": "string"
+          },
           "reverse_lookup": {
             "$ref": "#/components/schemas/ReverseLookupBody"
+          },
+          "vision_arithmetic_proof": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Vision Arithmetic Proof",
+            "type": "string"
           }
         },
         "required": [

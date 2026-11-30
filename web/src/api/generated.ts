@@ -1483,8 +1483,11 @@ export interface components {
             checked_at?: string | null;
             /** Connected At */
             connected_at?: string | null;
-            /** Connection State */
-            connection_state: string;
+            /**
+             * Connection State
+             * @enum {string}
+             */
+            connection_state: "not_connected" | "connected" | "error";
             /** Enabled */
             enabled: boolean;
             /**
@@ -2659,7 +2662,19 @@ export interface components {
             payable_rate_mode: "pay_at_po_rate" | "hold";
             /** Pending Ageing Days */
             pending_ageing_days: number;
+            /**
+             * Proof By Match
+             * @default on
+             * @enum {string}
+             */
+            proof_by_match: "off" | "on";
             reverse_lookup: components["schemas"]["ReverseLookupBody"];
+            /**
+             * Vision Arithmetic Proof
+             * @default off
+             * @enum {string}
+             */
+            vision_arithmetic_proof: "off" | "on";
         };
         /**
          * ProblemDetails

@@ -378,7 +378,8 @@ def _has_ai_values(document: Document) -> bool:
 
 
 def _has_unverified_ai_values(document: Document) -> bool:
-    """Whether any value read by AI still waits for a person's check (PD-2b)."""
+    """Whether any value read by AI still waits for a check (PD-2b): a person's, or the
+    system's when the OCR reading of the same file read the same (D-016)."""
 
     values = [getattr(document.header, name) for name in type(document.header).model_fields]
     values.extend(
@@ -387,7 +388,7 @@ def _has_unverified_ai_values(document: Document) -> bool:
     return any(
         isinstance(value, FieldValue)
         and _read_by_ai(value)
-        and value.verification is not FieldVerification.USER
+        and value.verification not in {FieldVerification.USER, FieldVerification.SYSTEM_CHECK}
         for value in values
     )
 
@@ -405,8 +406,9 @@ def _field_is_verified(field: object | None) -> bool:
         field is not None
         and (
             verification is FieldVerification.USER
-            # Only a person verifies an AI-read value, never a system check (PD-2a).
-            or (verification is FieldVerification.SYSTEM_CHECK and not _read_by_ai(field))
+            # An AI-read value is system-checked only when the OCR reading of the same
+            # file read the same; look-alike numbers and handwriting never are (D-016).
+            or verification is FieldVerification.SYSTEM_CHECK
         )
     )
 

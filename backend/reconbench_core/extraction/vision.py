@@ -40,6 +40,14 @@ from typing import Any, Literal
 from reconbench_core.extraction.date_window import date_in_window
 from reconbench_core.extraction.extract import accept_date, accept_doc_no, accept_po
 from reconbench_core.extraction.handwritten_refs import typed_refs
+from reconbench_core.extraction.verify import (
+    MIN_TOTALS_SCORE,
+    DocumentNumbers,
+    LineNumbers,
+    Num,
+    TotalsChoice,
+    rank_totals,
+)
 from reconbench_core.normalize.gstin import validate_gstin
 from reconbench_core.normalize.numbers import parse_decimal
 from reconbench_core.parsers.parties import (
@@ -530,8 +538,9 @@ def _totals_consistent(values: Mapping[str, Decimal]) -> bool | None:
     return abs(total - grand) <= _TOLERANCE
 
 
-def _ocr_totals(ocr: Document | None) -> dict[str, Decimal] | None:
-    names = {
+# Vision total name → the rules reader's header name.
+_OCR_TOTAL_NAMES: Mapping[str, str] = MappingProxyType(
+    {
         "taxable_total": "taxable_total",
         "cgst_total": "cgst",
         "sgst_total": "sgst",
@@ -539,12 +548,180 @@ def _ocr_totals(ocr: Document | None) -> dict[str, Decimal] | None:
         "round_off": "round_off",
         "grand_total": "grand_total",
     }
+)
+
+
+def _ocr_totals(ocr: Document | None) -> dict[str, Decimal] | None:
     values = {
         vision: amount
-        for vision, header in names.items()
+        for vision, header in _OCR_TOTAL_NAMES.items()
         if (amount := _ocr_value(ocr, header)) is not None
     }
     return values if _totals_consistent(values) else None
+
+
+# The totals one tax-math pick settles together (D-019).
+_PICKED_TOTALS = ("taxable_total", "cgst_total", "sgst_total", "igst_total", "grand_total")
+# Read totals the pick's sum does not model: their presence leaves conflicts to the page rule.
+_UNMODELLED_TOTALS = ("cess_total", "tcs_total", "other_charge", "discount_total")
+
+
+@dataclass(frozen=True, slots=True)
+class _TotalsPick:
+    values: Mapping[str, Decimal | None]
+    """The winning value of each conflicting total (``None``: none of its readings fit)."""
+    proven: frozenset[str]
+    """Conflicting totals an independent reader (the OCR) backs, kept without a mark."""
+
+
+def _interstate(
+    candidates: Sequence[AcceptedField], ocr: Document | None, buyers: Iterable[str]
+) -> bool | None:
+    """Supplier and buyer in different GST states, from readings that agree, or unknown."""
+
+    def one_state(name: str) -> str | None:
+        states = {_state(entry.value) for entry in candidates if entry.name == name}
+        return states.pop() if len(states) == 1 else None
+
+    supplier = one_state("supplier_gstin")
+    if supplier is None and ocr is not None and ocr.header.vendor_gstin is not None:
+        supplier = _state(ocr.header.vendor_gstin.value)
+    buyer = one_state("buyer_gstin")
+    if buyer is None:
+        states = {gstin[:2] for gstin in buyers}
+        buyer = states.pop() if len(states) == 1 else None
+    if supplier is None or buyer is None:
+        return None
+    return supplier != buyer
+
+
+def _lines_for_sum(lines: Sequence[VisionLine]) -> list[LineNumbers]:
+    """The read lines as solver lines, only when every line has a readable amount."""
+
+    amounts: list[Decimal] = []
+    for line in lines:
+        text = line.cells.get("amount")
+        amount = parse_money(text) if isinstance(text, str) else None
+        if amount is None:
+            return []
+        amounts.append(amount)
+    return [LineNumbers(Num(None), Num(None), Num(amount)) for amount in amounts]
+
+
+def _pick_totals(
+    by_name: Mapping[str, Sequence[AcceptedField]],
+    *,
+    lines: Sequence[VisionLine],
+    interstate: bool | None,
+    ocr: Document | None,
+) -> _TotalsPick | None:
+    """Settle conflicting totals by the invoice's own arithmetic (D-019).
+
+    Every value read for a total is a candidate of :func:`verify.rank_totals`. The pick
+    holds only when exactly one combination has the best score, that score reaches
+    ``MIN_TOTALS_SCORE``, and every chosen value is one the vision reader read (a tax may
+    instead be left out). ``None``: no conflict to settle, or no clear winner, and the
+    page rule decides as before.
+    """
+
+    read = {
+        name: list(dict.fromkeys(entry.value for entry in by_name.get(name, ())))
+        for name in _PICKED_TOTALS
+    }
+    if not any(len(values) > 1 for values in read.values()):
+        return None
+    if not read["taxable_total"] or not read["grand_total"]:
+        return None
+    if any(by_name.get(name) for name in _UNMODELLED_TOTALS):
+        return None
+    if not all(isinstance(value, Decimal) for values in read.values() for value in values):
+        return None
+
+    def candidates(name: str) -> list[Decimal]:
+        return [value for value in read[name] if isinstance(value, Decimal)]
+
+    def num(name: str) -> Num:
+        values = candidates(name)
+        return Num(values[0] if values else None)
+
+    doc = DocumentNumbers(
+        taxable=num("taxable_total"),
+        cgst=num("cgst_total"),
+        sgst=num("sgst_total"),
+        igst=num("igst_total"),
+        grand_total=num("grand_total"),
+        taxable_candidates=candidates("taxable_total"),
+        grand_candidates=candidates("grand_total"),
+        tax_candidates={
+            "cgst": candidates("cgst_total"),
+            "sgst": candidates("sgst_total"),
+            "igst": candidates("igst_total"),
+        },
+        interstate=interstate,
+    )
+    taxes = ("cgst_total", "sgst_total", "igst_total")
+
+    def fits(choice: TotalsChoice) -> bool:
+        chosen = _choice_values(choice)
+        for name, value in chosen.items():
+            if value is None:
+                if name not in taxes:
+                    return False
+                continue
+            if value not in read[name]:
+                return False
+        return True
+
+    choices = [choice for choice in rank_totals(doc, _lines_for_sum(lines)) if fits(choice)]
+    if not choices:
+        return None
+    best = max(choice.score for choice in choices)
+    winners = {choice for choice in choices if choice.score == best}
+    if best < MIN_TOTALS_SCORE or len(winners) != 1:
+        return None
+    chosen = _choice_values(winners.pop())
+    conflicting = {name for name, values in read.items() if len(values) > 1}
+    return _TotalsPick(
+        values=MappingProxyType({name: chosen[name] for name in conflicting}),
+        proven=_ocr_proven(chosen, conflicting, ocr),
+    )
+
+
+def _choice_values(choice: TotalsChoice) -> dict[str, Decimal | None]:
+    return {
+        "taxable_total": choice.taxable,
+        "cgst_total": choice.cgst,
+        "sgst_total": choice.sgst,
+        "igst_total": choice.igst,
+        "grand_total": choice.grand,
+    }
+
+
+def _ocr_proven(
+    chosen: Mapping[str, Decimal | None], conflicting: Iterable[str], ocr: Document | None
+) -> frozenset[str]:
+    """The conflicting totals an independent reader backs.
+
+    A total is backed when the OCR read the same value, or when every other number of
+    the closing sum (taxable + taxes = grand) is, so it is the sum's single unknown.
+    Equal CGST and SGST that are both unknown count as one unknown.
+    """
+
+    if ocr is None:
+        return frozenset()
+    in_sum = {name: value for name, value in chosen.items() if value is not None}
+    agreed = {
+        name for name, value in in_sum.items() if _ocr_value(ocr, _OCR_TOTAL_NAMES[name]) == value
+    }
+    unknown = set(in_sum) - agreed
+    units = [frozenset({name}) for name in unknown - {"cgst_total", "sgst_total"}]
+    split = unknown & {"cgst_total", "sgst_total"}
+    if split == {"cgst_total", "sgst_total"} and in_sum["cgst_total"] == in_sum["sgst_total"]:
+        units.append(frozenset(split))
+    else:
+        units.extend(frozenset({name}) for name in split)
+    single = units[0] if len(units) == 1 else frozenset()
+    return frozenset(name for name in conflicting if name in agreed or name in single)
 
 
 def _line_consistent(quantity: object, rate: object, amount: object) -> bool | None:
@@ -591,9 +768,14 @@ def check_reading(
     buyer_entities: Sequence[BuyerEntityHint] = (),
     ocr: Document | None = None,
     as_of: date | None = None,
+    arithmetic_proof: bool = False,
 ) -> VisionCheck:
     """Apply the structural checks, normalisation and plan §7 hard rejects, then mark
-    the values that fail a standalone check (the date window only with ``as_of``)."""
+    the values that fail a standalone check (the date window only with ``as_of``).
+
+    Conflicting totals are first settled by tax math (:func:`_pick_totals`). With
+    ``arithmetic_proof`` (workspace policy ``vision_arithmetic_proof``, D-019) a picked
+    total the OCR backs is kept without ``page_conflict``; otherwise it keeps the mark."""
 
     dropped: Counter[str] = Counter()
     buyers = buyer_gstins(buyer_entities)
@@ -640,8 +822,24 @@ def check_reading(
     for candidate in candidates:
         by_name.setdefault(candidate.name, []).append(candidate)
     resolved: set[tuple[str, Value]] = set()
+    pick = _pick_totals(
+        by_name,
+        lines=reading.lines,
+        interstate=_interstate(candidates, ocr, buyers),
+        ocr=ocr,
+    )
     for name, group in by_name.items():
-        if name not in MULTI_FIELDS and len({entry.value for entry in group}) > 1:
+        if pick is not None and name in pick.values:
+            picked = pick.values[name]
+            if picked is None:
+                # None of this tax's readings fits the invoice's arithmetic.
+                dropped["conflict"] += len(group)
+                continue
+            dropped["conflict"] += sum(1 for entry in group if entry.value != picked)
+            group = [entry for entry in group if entry.value == picked]
+            if not (arithmetic_proof and name in pick.proven):
+                resolved.add((name, picked))
+        elif name not in MULTI_FIELDS and len({entry.value for entry in group}) > 1:
             chosen = _resolve_conflict(name, group, ocr)
             if chosen is None:
                 dropped["conflict"] += len(group)

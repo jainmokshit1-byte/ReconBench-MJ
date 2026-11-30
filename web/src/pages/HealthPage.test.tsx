@@ -215,7 +215,7 @@ describe("HealthPage", () => {
 
     // Infrastructure cards
     expect(screen.getByText("PostgreSQL")).toBeInTheDocument();
-    expect(screen.getByText("2.4 ms")).toBeInTheDocument();
+    expect(await screen.findByText("2.4 ms")).toBeInTheDocument();
     expect(screen.getByText("Object Store (S3 / MinIO)")).toBeInTheDocument();
     expect(screen.getByText("Background Workers")).toBeInTheDocument();
 

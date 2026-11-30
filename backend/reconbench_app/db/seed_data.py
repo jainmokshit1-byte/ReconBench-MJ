@@ -80,7 +80,8 @@ DEFAULT_CONFIG = json.loads(r"""
         "min_canonical_len": 5,
         "window_runs": 6
       },
-      "nonexact_tail_min_digits": 5
+      "nonexact_tail_min_digits": 5,
+      "proof_by_match": "on"
     },
     "synonyms": {
       "po_refs": [
@@ -291,7 +292,7 @@ DEFAULT_CONFIG = json.loads(r"""
   },
   "app": {
     "limits": {
-      "max_file_mb": 25,
+      "max_file_mb": 50,
       "max_pages": 100,
       "zip_max_entries": 5000,
       "zip_max_uncompressed_gb": 2,

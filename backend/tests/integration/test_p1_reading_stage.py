@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from reconbench_app import reading_state
 from reconbench_app.ai import consensus as consensus_app
 from reconbench_app.ai.consensus import ConsensusService, enqueue_consensus_run
 from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
@@ -32,6 +33,13 @@ from tests.support.scan_images import scanned_invoice_pdf
 __all__ = ["engine", "forget_ai_values", "keys", "make_world"]
 
 FINAL = {"ready", "needs_review"}
+
+
+@pytest.fixture(autouse=True)
+def _d011_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests cover the D-011 flow (a failed reading waits for Retry or Read with
+    # rules); since D-017 a failure falls back to rules at once unless this is off.
+    monkeypatch.setattr(reading_state, "RULES_FALLBACK", False)
 
 
 def _file(world: World, name: str) -> dict[str, Any]:

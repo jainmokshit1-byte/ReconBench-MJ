@@ -24,6 +24,8 @@ import pypdfium2  # type: ignore[import-untyped]
 from PIL import Image
 from reconbench_core.extraction.layout import DocumentLayout, PageLayout, PageSource, Rule, Word
 
+from reconbench_app.extraction.pen_repair import repair_words
+
 DPI = 300
 _POINTS_PER_INCH = 72
 SCANNED_IMAGE_COVERAGE = 0.5
@@ -45,6 +47,8 @@ class OcrSettings:
     languages: tuple[str, ...] = ("eng",)
     psm: int = 11
     timeout_seconds: int = _OCR_TIMEOUT_SECONDS
+    # Read numbers crossed by pen ink again (pen_repair.py); repaired words stay unconfirmed.
+    pen_repair: bool = True
 
 
 def _scale(value: float) -> int:
@@ -258,12 +262,15 @@ def ocr_page_with_image(
                 conf=max(0, min(100, round(float(row["conf"])))),
             )
         )
+    page_words = tuple(words)
+    if settings.pen_repair and page_words:
+        page_words = repair_words(page_words, np.array(gray), cleaned, settings.languages)
     return (
         PageLayout(
             number=number,
             width=gray.width,
             height=gray.height,
-            words=tuple(words),
+            words=page_words,
             source=PageSource.OCR,
             rules=rules,
             rotation=rotation,

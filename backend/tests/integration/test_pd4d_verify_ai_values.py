@@ -33,7 +33,13 @@ _DIFFERENT = "line 1 rate"
 
 
 def _copy_version(
-    engine: Engine, document_id: UUID, *, method: str, ai: bool, changed: str | None = None
+    engine: Engine,
+    document_id: UUID,
+    *,
+    method: str,
+    ai: bool,
+    changed: str | None = None,
+    cross_check: list[dict[str, Any]] | None = None,
 ) -> None:
     """Add a new current version of the document: a copy read with ``method``."""
 
@@ -52,6 +58,10 @@ def _copy_version(
         copy = {**old, "id": new_version_id, "seq": int(old["seq"]) + 1}
         copy["extraction_method"] = method
         copy["reading_method"] = "ai" if method in {"ai_first", "ai_fallback"} else "rules"
+        if cross_check is not None:
+            extras = dict(copy.get("extras") or {})
+            extras["header"] = {**dict(extras.get("header") or {}), "cross_check": cross_check}
+            copy["extras"] = extras
         copy.pop("created_at", None)
         connection.execute(sa.insert(version).values(**copy))
         line_ids: dict[UUID, tuple[UUID, int]] = {}
@@ -518,3 +528,94 @@ def test_verifying_the_last_ai_value_queues_vendor_and_link_matching_again(
     assert last is not None and all(value["verified"] for value in last["ai_values"])
     new_jobs = queue.jobs[jobs_before:]  # type: ignore[attr-defined]
     assert [name for name, _file in new_jobs] == ["resolve_vendors"]
+
+
+def _set_merge_verdicts(engine: Engine, document_id: UUID, outcomes: dict[str, str]) -> None:
+    """A new current AI version with the merge's cross-check verdicts (versions are
+    append-only, so the verdicts come with a version, as the merge writes them)."""
+
+    _copy_version(
+        engine,
+        document_id,
+        method="ai_first",
+        ai=True,
+        cross_check=[
+            {"field": field, "outcome": outcome, "ai": None, "ocr": None, "reason": None}
+            for field, outcome in outcomes.items()
+        ],
+    )
+
+
+def _merge_field(label: str) -> str:
+    if label.startswith("line "):
+        _line, number, name = label.split(" ", 2)
+        return f"line:{number}:{name}"
+    return f"header:{label}"
+
+
+def test_d016_values_both_readers_read_the_same_are_verified_without_a_click(
+    scratch_engine: Engine, tmp_path: Any
+) -> None:
+    from reconbench_app.ingestion import _LINKER_OWNED_FIELDS, auto_verify_agreeing_ai_values
+
+    actor, ingestion, document_id = _ai_read_invoice(scratch_engine, "d016-auto", tmp_path)
+    before = _by_label(_details(ingestion, actor, document_id))
+    _set_merge_verdicts(
+        scratch_engine,
+        document_id,
+        {
+            _merge_field(label): "agree" if item["agrees"] else "disagree"
+            for label, item in before.items()
+        },
+    )
+    expected = {
+        label
+        for label, item in before.items()
+        if item["agrees"] and item["field_name"] not in _LINKER_OWNED_FIELDS
+    }
+    assert expected and _DIFFERENT not in expected
+
+    with scratch_engine.begin() as connection:
+        count = auto_verify_agreeing_ai_values(connection, actor.workspace_id, document_id)
+        again = auto_verify_agreeing_ai_values(connection, actor.workspace_id, document_id)
+
+    after = _by_label(_details(ingestion, actor, document_id))
+    assert count == len(expected) and again == 0
+    assert {label for label, item in after.items() if item["verified"]} == expected
+    assert after[_DIFFERENT]["verified"] is False  # a disagreement keeps its click
+
+
+def test_d016_trusts_the_merge_verdict_not_equal_line_numbers(
+    scratch_engine: Engine, tmp_path: Any
+) -> None:
+    # Review finding: AI line n and OCR line n may be different items. Values that look
+    # equal by line number are not verified unless the merge, which pairs the lines,
+    # said they agree.
+    from reconbench_app.ingestion import auto_verify_agreeing_ai_values
+
+    actor, ingestion, document_id = _ai_read_invoice(scratch_engine, "d016-pair", tmp_path)
+    before = _by_label(_details(ingestion, actor, document_id))
+    _set_merge_verdicts(
+        scratch_engine,
+        document_id,
+        {_merge_field(label): "disagree" for label in before if label.startswith("line ")},
+    )
+    with scratch_engine.begin() as connection:
+        auto_verify_agreeing_ai_values(connection, actor.workspace_id, document_id)
+    after = _by_label(_details(ingestion, actor, document_id))
+    assert not any(item["verified"] for label, item in after.items() if label.startswith("line "))
+
+
+def test_d016_without_an_ocr_reading_nothing_is_verified(
+    scratch_engine: Engine, tmp_path: Any
+) -> None:
+    from reconbench_app.ingestion import auto_verify_agreeing_ai_values
+
+    actor, ingestion, document_id = _ai_read_invoice(
+        scratch_engine, "d016-none", tmp_path, ocr_reading=False
+    )
+    with scratch_engine.begin() as connection:
+        assert auto_verify_agreeing_ai_values(connection, actor.workspace_id, document_id) == 0
+    assert not any(
+        item["verified"] for item in _by_label(_details(ingestion, actor, document_id)).values()
+    )

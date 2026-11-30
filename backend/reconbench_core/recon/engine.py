@@ -172,10 +172,14 @@ def _read_by_ai(field: FieldValue[object]) -> bool:
 
 
 def _checked_by_a_person(field: FieldValue[object]) -> bool:
-    """A value a person verified, or typed in as a correction (PD-2b)."""
+    """A value a person verified, or typed in as a correction (PD-2b), or a value read by
+    AI that the system verified because the OCR reading of the same file read the same
+    (D-016: two independent readers agree)."""
 
-    return field.verification is FieldVerification.USER or (
-        field.source is FieldSource.MANUAL and not _read_by_ai(field)
+    return (
+        field.verification is FieldVerification.USER
+        or (field.source is FieldSource.MANUAL and not _read_by_ai(field))
+        or (field.verification is FieldVerification.SYSTEM_CHECK and _read_by_ai(field))
     )
 
 
@@ -213,7 +217,8 @@ def _unverified_ai_values(document: Document) -> tuple[str, ...]:
     return tuple(
         name
         for name, value in _field_values(document)
-        if _read_by_ai(value) and value.verification is not FieldVerification.USER
+        if _read_by_ai(value)
+        and value.verification not in {FieldVerification.USER, FieldVerification.SYSTEM_CHECK}
     )
 
 

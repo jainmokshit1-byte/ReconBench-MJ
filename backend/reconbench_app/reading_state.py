@@ -1,15 +1,18 @@
 """Waiting for reading (accuracy plan PD-2f, D103 Q3): which documents may be used.
 
 A scanned invoice read with the switch on AI waits until its AI version is current
-(``waiting``). When the AI reading fails it shows the stated reason (``failed``) until a
-person picks Retry or "Read with rules". Mapping, vendor resolution and reconciliation
-use ``ready`` documents only, so a run never blocks on a reading and nothing read by
-rules counts for such an invoice before a person chooses it.
+(``waiting``). When the AI reading fails, the failure is recorded (``failed`` with the
+stated reason) and, in the same transaction, the document falls back to its rules reading
+(``ready``, the reason kept): D-017 (owner, 16 Nov 2026) replaced D-011's "a person picks
+Retry or Read with rules". The rules reading keeps its own review flags, so nothing it
+read counts without the usual checks. Mapping, vendor resolution and reconciliation use
+``ready`` documents only, so a run never blocks on a reading.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import logging
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
@@ -18,6 +21,7 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 
+from reconbench_app.ai.task_contracts import RUN_CONSENSUS
 from reconbench_app.db.metadata import metadata
 
 READY: Final = "ready"
@@ -37,6 +41,78 @@ MERGE_FAILED: Final = "AI_READING_MERGE_FAILED"
 """The checked answer could not be turned into a version."""
 
 _DOCUMENTS = metadata.tables["document"]
+_LOGGER = logging.getLogger(__name__)
+
+RULES_FALLBACK = True
+"""D-017: a failed AI reading falls back to rules at once. ``False`` keeps the D-011 flow
+(``failed`` until a person picks Retry or Read with rules); tests of that flow use it."""
+
+FallbackHook = Callable[[Connection, UUID, UUID], None]
+"""``(connection, workspace_id, document_id)``: queue what a person's "Read with rules" queued
+(vendor and link matching, the PO ledger, the invoice's reconciliation scope)."""
+_fallback_hook: FallbackHook | None = None
+
+
+def set_fallback_hook(hook: FallbackHook | None) -> None:
+    """Each worker process registers how it queues the follow-up of a fallback (D-017)."""
+
+    global _fallback_hook
+    _fallback_hook = hook
+
+
+def fall_back_failed(
+    connection: Connection, documents: Iterable[tuple[UUID, UUID]] | None = None
+) -> int:
+    """Failed AI readings fall back to the rules reading (D-017): ``failed`` -> ``ready``.
+
+    ``documents`` are ``(workspace_id, document_id)`` pairs; ``None`` takes every failed
+    document (the sweep, for readings that failed before this rule). A ``ready`` document
+    carries no failure code (``document_reading_state_ck``), so the reason is logged as the
+    record of why. The follow-up is queued in the caller's transaction.
+    """
+
+    if not RULES_FALLBACK:
+        return 0
+    failed = sa.and_(_DOCUMENTS.c.reading_state == FAILED, _DOCUMENTS.c.withdrawn_at.is_(None))
+    if documents is not None:
+        pairs = list(documents)
+        if not pairs:
+            return 0
+        failed = sa.and_(failed, sa.tuple_(_DOCUMENTS.c.workspace_id, _DOCUMENTS.c.id).in_(pairs))
+    rows = connection.execute(
+        sa.select(
+            _DOCUMENTS.c.workspace_id, _DOCUMENTS.c.id, _DOCUMENTS.c.reading_failure_code
+        ).where(failed)
+    ).all()
+    if not rows:
+        return 0
+    codes = {row[1]: row[2] for row in rows}
+    # Only the documents this update changed (a person's Retry may have won the race).
+    changed = connection.execute(
+        sa.update(_DOCUMENTS)
+        .where(failed, _DOCUMENTS.c.id.in_(list(codes)))
+        .values(reading_state=READY, reading_failure_code=None, updated_at=sa.func.now())
+        .returning(_DOCUMENTS.c.workspace_id, _DOCUMENTS.c.id)
+    ).all()
+    for workspace_id, document_id in changed:
+        _LOGGER.info(
+            "reading_rules_fallback workspace=%s document=%s failure=%s",
+            workspace_id,
+            document_id,
+            codes.get(document_id),
+        )
+        if _fallback_hook is None:
+            continue
+        try:
+            # A savepoint: a follow-up that can't be queued (already queued, queue down)
+            # never undoes the caller's own work; the sweep and later runs catch up.
+            with connection.begin_nested():
+                _fallback_hook(connection, workspace_id, document_id)
+        except Exception:  # noqa: BLE001 - logged; the state change stands
+            _LOGGER.warning(
+                "reading_rules_fallback_followup_not_queued document=%s", document_id, exc_info=True
+            )
+    return len(changed)
 
 
 POSSIBLE_DUPLICATE: Final = "POSSIBLE_DUPLICATE"
@@ -114,9 +190,10 @@ def mark_waiting(
 def mark_failed(
     connection: Connection, workspace_id: UUID, document_id: UUID, failure_code: str
 ) -> bool:
-    """The AI reading of a waiting document failed; a person picks what happens next."""
+    """The AI reading of a waiting document failed: recorded, then the rules reading is used
+    (D-017)."""
 
-    return _set(
+    failed = _set(
         connection,
         workspace_id,
         document_id,
@@ -124,6 +201,9 @@ def mark_failed(
         failure_code=failure_code[:80],
         only_from=(WAITING,),
     )
+    if failed:
+        fall_back_failed(connection, [(workspace_id, document_id)])
+    return failed
 
 
 def mark_ready(
@@ -213,8 +293,10 @@ def fail_finished_readings(connection: Connection, *, request_id: UUID) -> int:
     longer current) never touches it. Idempotent.
     """
 
-    statement = _FAIL_FINISHED + " AND r.id = :request_id"
-    return int(connection.execute(sa.text(statement), {"request_id": request_id}).rowcount or 0)
+    statement = _FAIL_FINISHED + " AND r.id = :request_id RETURNING d.workspace_id, d.id"
+    rows = connection.execute(sa.text(statement), {"request_id": request_id}).all()
+    fall_back_failed(connection, [(row[0], row[1]) for row in rows])
+    return len(rows)
 
 
 STALLED: Final = "AI_READING_STALLED"
@@ -238,18 +320,44 @@ WHERE d.reading_state = 'waiting'
     WHERE c.workspace_id = d.workspace_id
       AND c.document_version_id = d.current_version_id
       AND c.status = 'queued'
-      AND c.created_at >= :cutoff
+      AND (
+        c.created_at >= :cutoff
+        OR EXISTS (
+          SELECT 1 FROM procrastinate_jobs AS j
+          WHERE j.task_name = :merge_task
+            AND j.args->>'consensus_run_id' = c.id::text
+            AND (
+              j.status = 'todo'
+              OR (
+                j.status = 'doing'
+                AND EXISTS (
+                  SELECT 1 FROM procrastinate_workers AS w
+                  WHERE w.id = j.worker_id AND w.last_heartbeat >= :cutoff
+                )
+              )
+            )
+        )
+      )
   )"""
 
 
 def fail_stalled_readings(connection: Connection, *, cutoff: datetime) -> int:
     """Safety net for the AI sweep: a document still waiting since before ``cutoff`` with
-    no live request and no recent merge run fails as ``AI_READING_STALLED``."""
+    no live request and no live merge fails as ``AI_READING_STALLED``.
 
-    return int(
-        connection.execute(sa.text(_FAIL_STALLED), {"code": STALLED, "cutoff": cutoff}).rowcount
-        or 0
-    )
+    A merge run counts as live while it is recent, or while its job still waits in the
+    queue or runs on a worker with a recent heartbeat (KI-017: a busy general worker
+    kept merge jobs waiting past the cutoff, and a restart then threw away AI answers
+    that were already paid for). A job left running by a worker that is gone does not
+    count, so the safety net still catches a lost merge.
+    """
+
+    rows = connection.execute(
+        sa.text(_FAIL_STALLED + " RETURNING d.workspace_id, d.id"),
+        {"code": STALLED, "cutoff": cutoff, "merge_task": RUN_CONSENSUS},
+    ).all()
+    fall_back_failed(connection, [(row[0], row[1]) for row in rows])
+    return len(rows)
 
 
 # One server-derived answer to "where is this document's reading?"; the web renders it

@@ -26,6 +26,7 @@ from reconbench_app.ai import ledger
 from reconbench_app.ai.consensus import ConsensusService, enqueue_consensus_run
 from reconbench_app.ai.gate import DeploymentGate
 from reconbench_app.ai.limits import AiLimits, LimitsState
+from reconbench_app.ai.task_contracts import RUN_CONSENSUS
 from reconbench_app.ai.worker.handlers import default_handlers
 from reconbench_app.ai.worker.openai_compat import OpenAICompatProvider
 from reconbench_app.ai.worker.runner import AiRequestRunner
@@ -61,6 +62,13 @@ DOCUMENTS = metadata.tables["document"]
 REQUESTS = metadata.tables["ai_request"]
 AUDIT = metadata.tables["audit_log"]
 SETTINGS = metadata.tables["ai_setting"]
+
+
+@pytest.fixture(autouse=True)
+def _d011_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests cover the D-011 flow (a failed reading waits for Retry or Read with
+    # rules); since D-017 a failure falls back to rules at once unless this is off.
+    monkeypatch.setattr(reading_state, "RULES_FALLBACK", False)
 
 
 def _reading(engine: Engine, document_id: UUID) -> tuple[str, str | None]:
@@ -331,6 +339,122 @@ def test_the_sweep_fails_a_reading_nothing_is_working_on(engine: Engine, make_wo
         )
     ledger.sweep_requests(engine, now=datetime.now(UTC), queue_timeout_seconds=3600)
     assert _reading(engine, document_id) == ("failed", reading_state.STALLED)
+
+
+def _answered_scan_waiting_for_its_merge(
+    engine: Engine, keys: Any, world: World, *, job_status: str | None
+) -> tuple[UUID, UUID]:
+    """A scan whose AI answer arrived and whose merge run is queued since 3 h (KI-017).
+
+    ``job_status`` is the merge job's Procrastinate status, or None for no job at all.
+    """
+
+    _company_server(engine, world, capable=True, scanned="ai")
+    [document_id] = _upload(world, scanned_invoice_pdf(), name="scan-merge-queued.pdf")
+    assert _prepare(world) == ["queued"]
+    [request_id] = world.ai_queue.request_ids
+    run_ids: list[UUID] = []
+
+    def enqueue(
+        connection: Connection,
+        workspace_id: UUID,
+        v_id: UUID,
+        ai_request_id: UUID,
+        ai_call_id: UUID,
+    ) -> bool:
+        def defer_job(job_connection: Connection, ws: UUID, run_id: UUID) -> None:
+            run_ids.append(run_id)
+            if job_status is None:
+                return
+            job_connection.execute(
+                sa.text(
+                    "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status) "
+                    "VALUES ('parse', :task, jsonb_build_object("
+                    "'workspace_id', CAST(:ws AS text), 'consensus_run_id', CAST(:run AS text)), "
+                    "CAST(:status AS procrastinate_job_status))"
+                ),
+                {"task": RUN_CONSENSUS, "ws": str(ws), "run": str(run_id), "status": job_status},
+            )
+
+        return enqueue_consensus_run(
+            connection,
+            workspace_id=workspace_id,
+            document_version_id=v_id,
+            ai_request_id=ai_request_id,
+            ai_call_id=ai_call_id,
+            defer_job=defer_job,
+        )
+
+    result = _runner(
+        engine, keys[0], _answer(json.dumps(recorded_response())), consensus=enqueue
+    ).run(request_id)
+    assert (result.state, result.apply_outcome) == ("succeeded", "applied"), result
+    [run_id] = run_ids
+    long_ago = datetime.now(UTC) - timedelta(hours=3)
+    with engine.begin() as connection:
+        connection.execute(
+            sa.update(DOCUMENTS).where(DOCUMENTS.c.id == document_id).values(updated_at=long_ago)
+        )
+        connection.execute(
+            sa.update(metadata.tables["consensus_run"])
+            .where(metadata.tables["consensus_run"].c.id == run_id)
+            .values(created_at=long_ago)
+        )
+    return document_id, run_id
+
+
+def _drop_merge_jobs(engine: Engine, run_id: UUID) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text("DELETE FROM procrastinate_jobs WHERE args->>'consensus_run_id' = :run"),
+            {"run": str(run_id)},
+        )
+
+
+def test_the_sweep_keeps_a_reading_whose_merge_job_still_waits_in_the_queue(
+    engine: Engine, keys: Any, make_world: Any, forget_ai_values: Any
+) -> None:
+    # KI-017: a busy general worker left the merge job waiting longer than the queue
+    # timeout; the answer is paid for and on its way, so the reading is not stalled.
+    world = make_world()
+    forget_ai_values(world.workspace_id)
+    document_id, run_id = _answered_scan_waiting_for_its_merge(
+        engine, keys, world, job_status="todo"
+    )
+    try:
+        ledger.sweep_requests(engine, now=datetime.now(UTC), queue_timeout_seconds=3600)
+        assert _reading(engine, document_id) == ("waiting", None)
+    finally:
+        _drop_merge_jobs(engine, run_id)
+
+
+def test_the_sweep_fails_a_reading_whose_merge_job_is_gone(
+    engine: Engine, keys: Any, make_world: Any, forget_ai_values: Any
+) -> None:
+    # The safety net still holds: a queued merge run with no job left fails the reading.
+    world = make_world()
+    forget_ai_values(world.workspace_id)
+    document_id, _run_id = _answered_scan_waiting_for_its_merge(
+        engine, keys, world, job_status=None
+    )
+    ledger.sweep_requests(engine, now=datetime.now(UTC), queue_timeout_seconds=3600)
+    assert _reading(engine, document_id) == ("failed", reading_state.STALLED)
+
+
+def test_the_sweep_fails_a_reading_whose_merge_job_died_with_its_worker(
+    engine: Engine, keys: Any, make_world: Any, forget_ai_values: Any
+) -> None:
+    # A job left 'doing' by a worker that is gone (no worker row) never finishes.
+    world = make_world()
+    forget_ai_values(world.workspace_id)
+    document_id, run_id = _answered_scan_waiting_for_its_merge(
+        engine, keys, world, job_status="doing"
+    )
+    try:
+        ledger.sweep_requests(engine, now=datetime.now(UTC), queue_timeout_seconds=3600)
+        assert _reading(engine, document_id) == ("failed", reading_state.STALLED)
+    finally:
+        _drop_merge_jobs(engine, run_id)
 
 
 def test_an_older_failed_attempt_never_fails_a_retried_reading(

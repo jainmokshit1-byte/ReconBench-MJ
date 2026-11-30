@@ -203,7 +203,14 @@ def _classify(text: str) -> Col:
         return Col.RATE
     if tokens in (["UNIT"], ["UOM"], ["PER"]):
         return Col.UOM
-    if "NET" in tokens or joined in {"AMOUNT", "AMOUNT RS", "AMOUNTRS", "VALUE"}:
+    if "NET" in tokens or joined in {
+        "AMOUNT",
+        "AMOUNT RS",
+        "AMOUNTRS",
+        "VALUE",
+        "VALUE RS",
+        "VALUERS",
+    }:
         return Col.AMOUNT
     if tokens == ["TOTAL"]:
         return Col.TOTAL_INCL
@@ -317,6 +324,7 @@ def _vertical_splits(page: PageLayout, y0: int, y1: int) -> list[int]:
 
 
 _HEADING_MIN_CONF = 50
+_SHORT_HEADING_MIN_CONF = 80
 _VOCAB = (
     "SL",
     "SI",
@@ -378,6 +386,16 @@ def _looks_like_data(line: TextLine) -> bool:
     return sum(1 for word in line.words if _MONEY_TOKEN.search(word.text)) >= 1
 
 
+def _heading_word_readable(word: Word) -> bool:
+    """A short word that is not heading vocabulary ("at", "ee") is usually a pen mark read
+    as text; with middling confidence it would open a junk column that cuts the amount
+    column short (right-aligned amounts land in it), so it needs a clear reading."""
+
+    if len(norm(word.text)) <= 2:
+        return word.conf >= _SHORT_HEADING_MIN_CONF
+    return word.conf >= _HEADING_MIN_CONF
+
+
 def find_heading(page: PageLayout, rows: Sequence[TextLine], height: int) -> Heading | None:
     best: tuple[int, Heading] | None = None
     for index, row in enumerate(rows):
@@ -395,7 +413,7 @@ def find_heading(page: PageLayout, rows: Sequence[TextLine], height: int) -> Hea
                 word
                 for line in subset
                 for word in line.words
-                if norm(word.text) and (word.conf >= _HEADING_MIN_CONF or _is_vocab(word.text))
+                if norm(word.text) and (_is_vocab(word.text) or _heading_word_readable(word))
             ]
             if len(words) < 3:
                 continue
@@ -769,6 +787,8 @@ def extract_tables(pages: Sequence[PageLayout]) -> TableResult:
             # Right-aligned: the amount is the rightmost number in its column.
             amount = next((r for w in reversed(amount_words) if (r := read_number(w.text))), None)
             if _STOP.match(left_text) or _STOP.match(upper):
+                if amount is None and _TOTAL_WORD.search(upper):
+                    amount = _amount_on_next_row(rows, row_index, heading, height)
                 if amount is not None or any(read_number(w.text) for w in row.words):
                     result.summary_rows.append(
                         SummaryRow(page.number, text, amount, tuple(row.words))
@@ -905,6 +925,42 @@ def _compatible(master: Heading, heading: Heading) -> bool:
         return False
     overlap = min(a.x1, b.x1) - max(a.x0, b.x0)
     return overlap >= min(a.x1 - a.x0, b.x1 - b.x0) // 2
+
+
+_PRINTED_AMOUNT = re.compile(r"^\d[\d,]*\.\d{2}$")
+_LABEL_REST = re.compile(r"^(CHARGEABLE|AMOUNT|RS|INR)$", re.IGNORECASE)
+
+
+def _amount_on_next_row(
+    rows: Sequence[TextLine], index: int, heading: Heading, height: int
+) -> Reading[Decimal] | None:
+    """The total of a "Total" row printed on its own line just below it.
+
+    The big "₹ 1,357.00" of a Tally totals row sits a little lower than its label, so
+    the two are read as two rows. Taken only when that next row is close, holds one
+    two-decimal amount in the amount column and nothing else but a currency sign
+    (read as a symbol or a digit) or the rest of a label ("Chargeable").
+    """
+
+    if index + 1 >= len(rows):
+        return None
+    row, nxt = rows[index], rows[index + 1]
+    if nxt.cy - row.cy > 2 * height:
+        return None
+    amounts = [
+        word
+        for word in nxt.words
+        if _PRINTED_AMOUNT.match(word.text) and heading.band_for(word, height) == Col.AMOUNT
+    ]
+    if len(amounts) != 1:
+        return None
+    for word in nxt.words:
+        if word is not amounts[0] and not (
+            (len(word.text) <= 2 and (word.text.isdigit() or not word.text.isalnum()))
+            or _LABEL_REST.match(word.text)
+        ):
+            return None
+    return read_number(amounts[0].text)
 
 
 def norm_spaces(text: str) -> str:

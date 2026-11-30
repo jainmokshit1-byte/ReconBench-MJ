@@ -648,7 +648,7 @@ export function HealthPage() {
       <div className="health-providers-grid">
         {(data?.ai?.providers ?? []).map((providerCard) => {
           const isConnected = providerCard.connection_state === "connected";
-          const isFailed = providerCard.connection_state === "failed";
+          const isFailed = providerCard.connection_state === "error";
           return (
             <div key={providerCard.provider} className="panel health-provider-card">
               <div className="health-card-header">

@@ -12,6 +12,7 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.engine import Engine
 
+from reconbench_app import reading_state
 from reconbench_app.ai import cache as ai_cache
 from reconbench_app.ai import connection_state, ledger, vision
 from reconbench_app.ai.contracts import SCHEMA_VERSIONS
@@ -51,7 +52,15 @@ def sweep_once(engine: Engine, limits: AiLimits, now: datetime) -> dict[str, int
         "cache_purged": ai_cache.purge_expired(engine, now=now, ttl_days=limits.cache_ttl_days),
         "page_images_purged": vision.purge_idle_pages(engine, now=now),
         "stale_rotations": connection_state.clear_stale_rotations(engine, now=now),
+        "rules_fallbacks": _fall_back_failed(engine),
     }
+
+
+def _fall_back_failed(engine: Engine) -> int:
+    """Readings that failed before D-017 (or with no hook registered) fall back to rules."""
+
+    with engine.begin() as connection:
+        return reading_state.fall_back_failed(connection)
 
 
 def provider_health(engine: Engine, provider: Any, now: datetime) -> int:

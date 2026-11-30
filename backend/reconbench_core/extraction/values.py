@@ -340,6 +340,10 @@ def _number_run(tokens: list[str]) -> list[str] | None:
         return None
     if any(token not in known and len(token) > 2 for token in tokens[:start]):
         return None
+    if start > 0 and (tokens[start] in _SCALES or tokens[start] == "HUNDRED"):
+        # "Fo ur Thousand ...": a number word torn by OCR before a scale. Reading
+        # "Thousand" as one thousand would turn 4,956 into 1,956.
+        return None
     return tokens[start:end]
 
 
@@ -370,6 +374,13 @@ def amount_in_words(text: str) -> Decimal | None:
 
     upper = re.sub(r"[^A-Z ]", " ", text.upper().replace("-", " "))
     tokens = [token for token in upper.split() if token]
+    if "PAISE" in tokens or "PAISA" in tokens:
+        # "... Thirty Four Rupees Forty Eight Paise": the rupee word after the number words
+        # separates the rupees from the paise, as "and" does.
+        known = set(_UNITS) | set(_SCALES)
+        for index, token in enumerate(tokens):
+            if token in {"RUPEES", "RUPEE"} and any(t in known for t in tokens[:index]):
+                tokens[index] = "AND"
     for noise in (
         "INR",
         "RUPEES",
@@ -381,6 +392,8 @@ def amount_in_words(text: str) -> Decimal | None:
         "CHARGEABLE",
         "IN",
         "WORDS",
+        "INVOICE",
+        "VALUE",
         "TOTAL",
         "TAX",
         "THE",

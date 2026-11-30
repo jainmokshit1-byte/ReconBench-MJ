@@ -251,7 +251,8 @@ def accept_doc_no(text: str) -> str | None:
     if text.rstrip()[-1:] in {"-", "/"}:
         # "SERVICEPUR/26-": the number continues in the next word.
         return None
-    value = text.strip(" :.-|#;,")
+    # Edge junk OCR attaches to a number: underscores of form lines and quote marks.
+    value = text.strip(" :.-|#;,_\"'‘’“”")
     parts = value.split(" ")
     if len(parts) == 2 and parts[0].isdigit() and len(parts[0]) <= 2 and parts[1].isalnum():
         # "1 610357353": OCR split the first digit off a long number.
@@ -638,6 +639,15 @@ def _row_amounts(row: TextLine) -> list[Decimal]:
     return values
 
 
+_TAX_TOTAL_ROW = re.compile(
+    r"\b(TAX TOTAL|GST TOTAL|TOTAL (BEFORE |OF )?(TAX|GST|CGST|SGST|IGST)|BEFORE (TAX|GST))\b"
+)
+# The amount sits on the label's row; a value in the rows below is another table's.
+_SAME_ROW_LABELS = frozenset({"AMOUNT CHARGEABLE"})
+# "Tax Amount (in words)": the tax total in words, never the invoice total.
+_TAX_WORDS_ROW = re.compile(r"\bTAX\b.{0,12}\bIN WORDS\b|\bTAX AMOUNT\b")
+
+
 def _summary_candidates(
     ctx: _Context, tables: TableResult
 ) -> dict[str, list[tuple[Decimal, Candidate | None]]]:
@@ -660,6 +670,7 @@ def _summary_candidates(
             "AMOUNT PAYABLE",
             "TOTAL INVOICE VALUE",
             "INVOICE TOTAL",
+            "AMOUNT CHARGEABLE",
             "TOTAL",
         ),
         "taxable": (
@@ -674,6 +685,7 @@ def _summary_candidates(
             "BASIC",
             "TOTAL AMOUNT BEFORE TAX",
             "AMOUNT BEFORE TAX",
+            "TOTAL BEFORE TAX",
         ),
         "cgst": ("CGST", "TOTAL CGST", "CGST OUTPUT", "CENTRAL TAX"),
         "sgst": ("SGST", "TOTAL SGST", "SGST OUTPUT", "STATE TAX", "UTGST"),
@@ -684,6 +696,13 @@ def _summary_candidates(
         rows = ctx.rows[page.number]
         for name, labels in label_sets.items():
             for hit in find_labels(rows, labels):
+                if (
+                    name == "grand"
+                    and hit.label == "TOTAL"
+                    and _TAX_TOTAL_ROW.search(norm_spaces(hit.line.text))
+                ):
+                    # "Tax Total 1,744.24", "Total before Tax 9,690.24": not the invoice total.
+                    continue
                 amounts = [
                     (amount, w)
                     for w in hit.line.words[hit.end :]
@@ -694,6 +713,8 @@ def _summary_candidates(
                     found[name].append(
                         (value, Candidate(value, word.text, page.number, (word,), hit.label, 0))
                     )
+                if hit.label in _SAME_ROW_LABELS:
+                    continue
                 below = aligned_below(
                     hit,
                     rows,
@@ -733,8 +754,14 @@ def _words_totals(ctx: _Context) -> list[Decimal]:
     for page in ctx.pages:
         rows = ctx.rows[page.number]
         for index, row in enumerate(rows):
+            if _TAX_WORDS_ROW.search(norm_spaces(row.text)):
+                continue
             words = list(row.words)
-            if index + 1 < len(rows) and rows[index + 1].cy - row.cy <= ctx.height * 1.2:
+            if (
+                index + 1 < len(rows)
+                and rows[index + 1].cy - row.cy <= ctx.height * 1.2
+                and not _TAX_WORDS_ROW.search(norm_spaces(rows[index + 1].text))
+            ):
                 # Amounts in words often wrap or sit on a slanted baseline.
                 words += list(rows[index + 1].words)
             words.sort(key=lambda word: word.x0)

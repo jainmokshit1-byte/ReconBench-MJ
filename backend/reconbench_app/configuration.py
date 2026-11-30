@@ -134,6 +134,10 @@ class PoliciesBody(_ConfigModel):
     duplicate: DuplicatePolicyBody
     reverse_lookup: ReverseLookupBody
     nonexact_tail_min_digits: int = Field(ge=1)
+    # Verify-by-match (D-013): an invoice proved by the matching checks needs no click.
+    proof_by_match: Literal["off", "on"] = "on"
+    # A total picked by the invoice's own arithmetic and backed by the OCR reading needs no click.
+    vision_arithmetic_proof: Literal["off", "on"] = "off"
 
 
 class SynonymsBody(_ConfigModel):

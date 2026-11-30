@@ -717,6 +717,8 @@ class VisionContext:
     """Day the D42 date window is measured from; ``None`` skips that check."""
     box_order: BoxOrder = "yx"
     """Coordinate order the reader returns; ``xy`` boxes are swapped before any check."""
+    arithmetic_proof: bool = False
+    """Workspace policy ``vision_arithmetic_proof``; post-processing only, not in any request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -780,6 +782,7 @@ def validate_vision(output: VisionOutput, context: VisionContext) -> VisionValid
         buyer_entities=context.buyer_entities,
         ocr=context.ocr,
         as_of=context.as_of,
+        arithmetic_proof=context.arithmetic_proof,
     )
     if output.schema_dropped:
         dropped = Counter(check.dropped)
@@ -798,10 +801,8 @@ def validate_vision(output: VisionOutput, context: VisionContext) -> VisionValid
     return VisionValidation(check, document)
 
 
-def party_hints(
-    connection: Connection, workspace_id: UUID
-) -> tuple[tuple[BuyerEntityHint, ...], tuple[Decimal, ...]]:
-    body = connection.scalar(
+def _active_config_body(connection: Connection, workspace_id: UUID) -> object:
+    return connection.scalar(
         sa.select(CONFIG_VERSIONS.c.body)
         .select_from(
             CONFIG_ACTIVE.join(
@@ -814,6 +815,21 @@ def party_hints(
         )
         .where(CONFIG_ACTIVE.c.workspace_id == workspace_id)
     )
+
+
+def arithmetic_proof_policy(connection: Connection, workspace_id: UUID) -> bool:
+    """Workspace policy ``vision_arithmetic_proof``; absent or anything but ``on`` is off."""
+
+    body = _active_config_body(connection, workspace_id)
+    engine = body.get("engine", {}) if isinstance(body, Mapping) else {}
+    policies = engine.get("policies", {}) if isinstance(engine, Mapping) else {}
+    return isinstance(policies, Mapping) and policies.get("vision_arithmetic_proof", "off") == "on"
+
+
+def party_hints(
+    connection: Connection, workspace_id: UUID
+) -> tuple[tuple[BuyerEntityHint, ...], tuple[Decimal, ...]]:
+    body = _active_config_body(connection, workspace_id)
     engine_body = body.get("engine", {}) if isinstance(body, Mapping) else {}
     hints = party_hints_from_config(engine_body if isinstance(engine_body, Mapping) else {})
     return tuple(hints.get("buyer_entities", ())), tuple(hints.get("gst_rates", ()))
@@ -890,6 +906,7 @@ def context_for(
         ocr=ocr_document(connection, workspace_id, version_id, doc_type),
         as_of=datetime.now(UTC).date(),
         box_order=box_order,
+        arithmetic_proof=arithmetic_proof_policy(connection, workspace_id),
     )
 
 

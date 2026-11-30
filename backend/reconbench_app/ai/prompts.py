@@ -50,7 +50,16 @@ PROMPT_VERSIONS: Mapping[str, str] = MappingProxyType(
     }
 )
 VisionPromptVariant = Literal[
-    "gemini", "gemini_q2", "qwen", "qwen_q2", "qwen_v5", "qwen_v6", "qwen_v7"
+    "gemini",
+    "gemini_q2",
+    "qwen",
+    "qwen_q2",
+    "qwen_v5",
+    "qwen_v6",
+    "qwen_v7",
+    "qwen_v8",
+    "qwen_v9",
+    "qwen_v4c",
 ]
 VISION_PROMPT_VARIANTS: Mapping[str, str] = MappingProxyType(
     {
@@ -61,6 +70,11 @@ VISION_PROMPT_VARIANTS: Mapping[str, str] = MappingProxyType(
         "qwen_v5": "vision.prompt.v5.qwen",
         "qwen_v6": "vision.prompt.v6.qwen",
         "qwen_v7": "vision.prompt.v7.qwen",
+        "qwen_v8": "vision.prompt.v8.qwen",
+        "qwen_v9": "vision.prompt.v9.qwen",
+        # Same-day control (D-015): the v4 text under its own version, so the cache key
+        # differs and the bench sends it again instead of scoring answers of an earlier day.
+        "qwen_v4c": "vision.prompt.v4c.qwen",
     }
 )
 
@@ -482,6 +496,27 @@ _V4_REFERENCE_RULE = (
 )
 # vision.prompt.v7.qwen (D77): v4.qwen with one rule changed, the one that helped in both
 # the D75 and D76 reads: marketplace order IDs go to marketplace_order_ref.
+# vision.prompt.v8.qwen (KI-006, latency): v4.qwen plus two output-size rules. Answers were
+# pretty-printed (about half whitespace) and a dense page repeated header fields until the
+# answer hit its cap. Reading rules are unchanged; whether readings change is for the A/B.
+_V4_QWEN_NULL_RULE = "Optional keys you cannot fill are null.\n"
+VISION_SYSTEM_QWEN_V8 = VISION_SYSTEM_QWEN.replace(
+    _V4_QWEN_NULL_RULE,
+    "10. Each field name at most once. A total printed in several tables (such as the "
+    "HSN/SAC tax summary) is reported once, from the invoice's own totals.\n"
+    "11. Write the JSON on one line: no indentation, no line breaks, no spaces between "
+    "tokens.\n" + _V4_QWEN_NULL_RULE,
+)
+
+# vision.prompt.v9.qwen (D-015): v4.qwen plus only v8's one-line JSON rule. v8 halved the
+# latency but lost lines and read 2 critical values wrong; its "each field once" rule is
+# the suspect, so v9 keeps the output-size rule alone.
+VISION_SYSTEM_QWEN_V9 = VISION_SYSTEM_QWEN.replace(
+    _V4_QWEN_NULL_RULE,
+    "10. Write the JSON on one line: no indentation, no line breaks, no spaces between "
+    "tokens.\n" + _V4_QWEN_NULL_RULE,
+)
+
 VISION_SYSTEM_QWEN_V7 = VISION_SYSTEM_QWEN.replace(
     _V4_REFERENCE_RULE,
     "5. po_ref only for the buyer's purchase order number; the seller's order numbers are "
@@ -548,6 +583,9 @@ _VISION_SYSTEMS: Mapping[str, str] = MappingProxyType(
         "qwen_v5": VISION_SYSTEM_QWEN_V5,
         "qwen_v6": VISION_SYSTEM_QWEN_V6,
         "qwen_v7": VISION_SYSTEM_QWEN_V7,
+        "qwen_v8": VISION_SYSTEM_QWEN_V8,
+        "qwen_v9": VISION_SYSTEM_QWEN_V9,
+        "qwen_v4c": VISION_SYSTEM_QWEN,
     }
 )
 _VISION_EXAMPLES: Mapping[str, Mapping[str, Any]] = MappingProxyType(
@@ -557,6 +595,9 @@ _VISION_EXAMPLES: Mapping[str, Mapping[str, Any]] = MappingProxyType(
         "qwen_v5": QWEN_EXAMPLE_V5,
         "qwen_v6": QWEN_EXAMPLE_V5,
         "qwen_v7": QWEN_EXAMPLE,
+        "qwen_v8": QWEN_EXAMPLE,
+        "qwen_v9": QWEN_EXAMPLE,
+        "qwen_v4c": QWEN_EXAMPLE,
     }
 )
 

@@ -31,6 +31,10 @@ from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 
 REQUESTS = metadata.tables["ai_request"]
+# Every value ai_request.request_state can hold (database check ai_request_state_ck).
+RequestState = Literal[
+    "queued", "reserved", "sending", "succeeded", "failed", "uncertain", "released", "skipped"
+]
 LOGS = metadata.tables["ai_call_log"]
 LIVE_STATES = ("queued", "reserved", "sending")
 RATE_LIMIT_CODES = ("rate_limited", "QUOTA_EXHAUSTED")
@@ -721,6 +725,7 @@ def usage_summary(
 
 __all__ = [
     "ERROR_LEASE_EXPIRED",
+    "RequestState",
     "SKIP_DAY_BUDGET",
     "SKIP_MONTH_BUDGET",
     "SKIP_INPUT_TOO_LARGE",

@@ -1,3 +1,3 @@
 """Version of the reconciliation algorithm contract."""
 
-ENGINE_VERSION = "0.1.22"
+ENGINE_VERSION = "0.1.23"

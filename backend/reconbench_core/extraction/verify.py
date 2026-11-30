@@ -385,30 +385,41 @@ def _round_off_limit(grand: Decimal) -> Decimal:
     return ONE if grand == grand.to_integral_value() else _SUM_TOLERANCE
 
 
-def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> DocumentNumbers:
-    """Pick the one set of totals that agrees with the lines, each other and the words.
+@dataclass(frozen=True, slots=True)
+class TotalsChoice:
+    """One valid combination of totals and how many independent facts back it."""
+
+    score: int
+    taxable: Decimal
+    grand: Decimal
+    cgst: Decimal | None
+    sgst: Decimal | None
+    igst: Decimal | None
+
+
+# The fewest facts that make a valid combination trustworthy (see ``rank_totals``).
+MIN_TOTALS_SCORE = 4
+
+
+def _lines_sum(lines: Sequence[LineNumbers]) -> Decimal | None:
+    if lines and all(line.amount.known for line in lines):
+        return sum((line.amount.value or ZERO for line in lines), ZERO)
+    return None
+
+
+def rank_totals(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> list[TotalsChoice]:
+    """Every valid combination of the candidate totals, in trial order, with its score.
 
     Every candidate read for taxable value, CGST, SGST, IGST and grand total is
     tried; a combination is valid when taxable + taxes = grand total exactly, or
     within ₹1 when the grand total is a whole rupee (an implicit round-off; a
-    total with paise was not rounded). The best valid combination is
-    the one confirmed by the most independent facts: lines summing to the taxable
-    value, the amount in words, CGST = SGST, a standard GST rate and exactness.
+    total with paise was not rounded). The score counts the independent facts that
+    confirm it: lines summing to the taxable value, the amount in words,
+    CGST = SGST, a standard GST rate and exactness. Only a score of at least
+    ``MIN_TOTALS_SCORE`` is trustworthy. ``doc`` is not changed.
     """
 
-    lines_sum: Decimal | None = None
-    if lines and all(line.amount.known for line in lines):
-        lines_sum = sum((line.amount.value or ZERO for line in lines), ZERO)
-    quantities_known = bool(lines) and all(line.quantity.known for line in lines)
-    if (
-        doc.total_quantity is not None
-        and quantities_known
-        and sum((line.quantity.value or ZERO for line in lines), ZERO) == doc.total_quantity
-    ):
-        for line in lines:
-            if not line.quantity.verified:
-                line.quantity.status, line.quantity.note = Status.CONFIRMED, "quantities sum"
-
+    lines_sum = _lines_sum(lines)
     taxables = _unique([doc.taxable.ocr, *doc.taxable_candidates, lines_sum])
     grands = _unique([doc.grand_total.ocr, *doc.grand_candidates, *doc.words_totals])
     cgsts = _unique([doc.cgst.ocr, *doc.tax_candidates.get("cgst", [])])
@@ -444,9 +455,7 @@ def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> Docume
     tax_options += [(c, c, None) for c in cgsts if c not in sgsts]
     tax_options += [(s, s, None) for s in sgsts if s not in cgsts]
     tax_options += [(None, None, i) for i in igsts]
-    best: (
-        tuple[int, Decimal, Decimal, tuple[Decimal | None, Decimal | None, Decimal | None]] | None
-    ) = None
+    choices: list[TotalsChoice] = []
     for taxable in taxables:
         for grand in grands:
             for cgst, sgst, igst in tax_options:
@@ -474,10 +483,34 @@ def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> Docume
                     score += 1
                 if tax == ZERO:
                     score -= 3
-                if best is None or score > best[0]:
-                    best = (score, taxable, grand, (cgst, sgst, igst))
-    if best is not None and best[0] >= 4:
-        _score, taxable, grand, (cgst, sgst, igst) = best
+                choices.append(TotalsChoice(score, taxable, grand, cgst, sgst, igst))
+    return choices
+
+
+def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> DocumentNumbers:
+    """Pick the one set of totals that agrees with the lines, each other and the words.
+
+    The best valid combination of :func:`rank_totals` (the first one tried among
+    equal scores) is taken when its score is at least ``MIN_TOTALS_SCORE``.
+    """
+
+    lines_sum = _lines_sum(lines)
+    quantities_known = bool(lines) and all(line.quantity.known for line in lines)
+    if (
+        doc.total_quantity is not None
+        and quantities_known
+        and sum((line.quantity.value or ZERO for line in lines), ZERO) == doc.total_quantity
+    ):
+        for line in lines:
+            if not line.quantity.verified:
+                line.quantity.status, line.quantity.note = Status.CONFIRMED, "quantities sum"
+
+    choices = rank_totals(doc, lines)
+    # ``max`` keeps the first of equal scores, as the trial loop always did.
+    best = max(choices, key=lambda choice: choice.score) if choices else None
+    if best is not None and best.score >= MIN_TOTALS_SCORE:
+        taxable, grand = best.taxable, best.grand
+        cgst, sgst, igst = best.cgst, best.sgst, best.igst
         note = "taxable + taxes = grand total"
         for num, value in (
             (doc.taxable, taxable),
@@ -514,6 +547,20 @@ def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> Docume
                         doc.grand_total.status = Status.CORRECTED
                         doc.grand_total.note = "amount in words (rupee sign read as a digit)"
                         break
+    if doc.grand_total.known and not doc.grand_total.verified and doc.taxable.known:
+        # An unconfirmed "grand total" that is really the pre-tax total or the tax total
+        # (the "Total" row of the HSN/SAC tax summary) is dropped when the taxes read are
+        # a GST slab of the taxable value: the arithmetic below pre-fills the real total.
+        taxes = [num.value for num in (doc.cgst, doc.sgst, doc.igst) if num.value]
+        tax_total = sum(taxes, ZERO)
+        if (
+            tax_total > ZERO
+            and doc.taxable.value is not None
+            and _standard_rate(tax_total, doc.taxable.value, doc.gst_rates)
+            and doc.grand_total.value in {doc.taxable.value, tax_total, *taxes}
+        ):
+            doc.grand_total.value, doc.grand_total.status = None, Status.MISSING
+            doc.grand_total.note = ""
     if not doc.grand_total.known and doc.taxable.known:
         # Pre-filled for the reviewer; DERIVED stays below the confidence gate.
         doc.grand_total.value = money(
@@ -531,13 +578,16 @@ def solve_document(doc: DocumentNumbers, lines: Sequence[LineNumbers]) -> Docume
 
 
 __all__ = [
+    "MIN_TOTALS_SCORE",
     "VERIFIED",
     "DocumentNumbers",
     "LineNumbers",
     "Num",
     "Status",
+    "TotalsChoice",
     "confusable",
     "money",
+    "rank_totals",
     "solve_document",
     "solve_line",
 ]

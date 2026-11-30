@@ -191,7 +191,7 @@ def test_a_missing_key_value_fails_the_gate_however_much_was_verified() -> None:
 
 
 @pytest.mark.parametrize(("origin", "source"), _AI_READ)
-@pytest.mark.parametrize("verification", [FieldVerification.NONE, FieldVerification.SYSTEM_CHECK])
+@pytest.mark.parametrize("verification", [FieldVerification.NONE])
 @pytest.mark.parametrize("name", ["doc_no", "grand_total", "line 1 description", "line 1 rate"])
 def test_an_unverified_ai_value_needs_review_whatever_its_confidence(
     origin: FieldOrigin | None,
@@ -240,3 +240,31 @@ def test_ai_values_count_once_a_person_verifies_each_one() -> None:
     result = _evaluate(_change(read, _verified))
     assert result.status is CaseStatus.MATCHED
     assert not _ai_check_fields(result)
+
+
+@pytest.mark.parametrize(("origin", "source"), _AI_READ)
+@pytest.mark.parametrize("name", ["doc_no", "grand_total", "line 1 description", "line 1 rate"])
+def test_an_ai_value_the_ocr_reading_confirmed_needs_no_click(
+    origin: FieldOrigin | None, source: FieldSource, name: str
+) -> None:
+    # D-016: the system verifies an AI value when the OCR reading of the same file read
+    # the same (``system_check``); it then counts like a person's verification.
+    read = _change(
+        _invoice(),
+        _only(
+            {name},
+            lambda _name, value: value.model_copy(
+                update={
+                    "origin": origin,
+                    "source": source,
+                    "confidence": Decimal("0.69"),
+                    "verification": FieldVerification.SYSTEM_CHECK,
+                }
+            ),
+        ),
+    )
+
+    result = _evaluate(read)
+
+    assert ReasonCode.AI_VALUE_UNVERIFIED not in result.reason_codes
+    assert _ai_check_fields(result) == []

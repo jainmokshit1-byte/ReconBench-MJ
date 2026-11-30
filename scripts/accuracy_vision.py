@@ -95,6 +95,7 @@ from reconbench_app.extraction.vision import (
 )
 from reconbench_app.extraction.vision_pages import vision_pages_isolated
 from reconbench_core.extraction.pages import split_pages
+from reconbench_core.extraction.vision import VISION_HEADER_FIELDS
 from reconbench_core.parsers.types import BuyerEntityHint
 from reconbench_core.schema import DocType, Document
 
@@ -284,6 +285,8 @@ class VisionTarget:
     legacy_key: str | None = None
     """The v1 cache key of the same request (``--vision-cache-compat v1`` only)."""
     validation: VisionValidation | None = None
+    proof_validation: VisionValidation | None = None
+    """The same answer checked with ``arithmetic_proof`` on (D-019), counts only."""
     outcome: str = "pending"
     output_tokens: int | None = None
     """Output plus thought tokens of the recorded answer (for the output cap decision)."""
@@ -1168,6 +1171,9 @@ def check_answers(
                     recorded.get("thought_tokens") or 0
                 )
             target.validation, target.outcome = _checked(stored, target, buyer_entities, box_order)
+            target.proof_validation, _outcome = _checked(
+                stored, target, buyer_entities, box_order, arithmetic_proof=True
+            )
             _note(target, stored)
         target.repeat_validations = []
         for key in target.repeat_keys:
@@ -1190,6 +1196,8 @@ def _checked(
     target: VisionTarget,
     buyer_entities: Sequence[BuyerEntityHint],
     box_order: Any,
+    *,
+    arithmetic_proof: bool = False,
 ) -> tuple[VisionValidation | None, str]:
     try:
         parsed = parse_output(HOOK, stored_answer(stored, target))
@@ -1202,6 +1210,7 @@ def _checked(
                 buyer_entities=tuple(buyer_entities),
                 ocr=target.document,
                 box_order=box_order,
+                arithmetic_proof=arithmetic_proof,
             ),
         )
     except InvalidOutput as error:
@@ -1307,6 +1316,7 @@ def summary(
     totals: Counter[str] = Counter()
     for counts in agreement.values():
         totals.update(counts)
+    conflict_totals, proven_totals = _arithmetic_proof_counts(run, truth_by_id, normal, same)
     return {
         "mode": run.mode,
         "model": run.model,
@@ -1327,9 +1337,59 @@ def summary(
         "page_kinds": dict(sorted(kinds.items())),
         "line_cells": dict(sorted(line_cells.items())),
         "dropped": dict(sorted(dropped.items())),
+        "conflict_totals_kept": dict(sorted(conflict_totals.items())),
+        "arithmetic_proof_totals": dict(sorted(proven_totals.items())),
         "output_tokens_per_call": _output_spread(run.targets),
         "failures": _failure_summary(run.failures),
     }
+
+
+_PROOF_TOTALS = ("taxable_total", "cgst_total", "sgst_total", "igst_total", "grand_total")
+
+
+def _arithmetic_proof_counts(
+    run: VisionRun,
+    truth_by_id: Mapping[str, Any],
+    normal: Callable[[str, Any], Any],
+    same: Callable[[str, Any, Any], bool],
+) -> tuple[Counter[str], Counter[str]]:
+    """D-019, counts only: conflicting totals kept for review (switch off), and the ones the
+    switch would auto-accept (marked with the switch off, unmarked with it on). A ``wrong``
+    in the second counter is an auto-accepted wrong value: the switch-on gate needs 0."""
+
+    kept: Counter[str] = Counter()
+    proven: Counter[str] = Counter()
+    for target in run.targets:
+        off, on = target.validation, target.proof_validation
+        if off is None or on is None or target.truth_id is None:
+            continue
+        truth = truth_by_id[target.truth_id]
+        marked_off = {
+            item.name: item.value
+            for item in off.check.fields
+            if item.name in _PROOF_TOTALS and "page_conflict" in item.check_failed
+        }
+        for name, value in marked_off.items():
+            kept[_total_outcome(truth, name, value, normal, same)] += 1
+        for item in on.check.fields:
+            if item.name in marked_off and "page_conflict" not in item.check_failed:
+                proven[_total_outcome(truth, item.name, item.value, normal, same)] += 1
+    return kept, proven
+
+
+def _total_outcome(
+    truth: Any,
+    name: str,
+    value: Any,
+    normal: Callable[[str, Any], Any],
+    same: Callable[[str, Any, Any], bool],
+) -> str:
+    header = VISION_HEADER_FIELDS.get(name)
+    if header is None or header not in truth.header:
+        return "no_truth"
+    expected = normal(header, truth.header[header])
+    seen = normal(header, value)
+    return "correct" if expected is not None and same(header, expected, seen) else "wrong"
 
 
 def _output_spread(targets: Sequence[VisionTarget]) -> dict[str, int]:

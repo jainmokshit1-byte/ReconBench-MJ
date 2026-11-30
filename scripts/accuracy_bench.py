@@ -1698,6 +1698,11 @@ def _print_vision(block: Mapping[str, Any]) -> None:
         print(f"  line rows read: {block.get('line_cells', {})}")
         print(f"  OCR x vision: {block['agreement']['all']}")
         print(f"  dropped by checks: {block.get('dropped', {})}")
+        print(
+            f"  conflicting totals kept (D-019, switch off): {block.get('conflict_totals_kept', {})}"
+            f"  auto-accepted with switch on (wrong must be 0): "
+            f"{block.get('arithmetic_proof_totals', {})}"
+        )
         print(f"  output tokens per answer: {block.get('output_tokens_per_call', {})}")
 
 

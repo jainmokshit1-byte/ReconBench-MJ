@@ -231,6 +231,9 @@ def reconciliation_config(
         date_order_level=cast(
             Literal["fail", "warn"], str(policies.get("date_order_level", "fail"))
         ),
+        proof_by_match=cast(
+            Literal["off", "on"], str(policies.get("proof_by_match", "on"))
+        ),
         tax_rates=tuple(sorted(tax_rates)) or ReconciliationConfig().tax_rates,
         buyer_entities=buyer_entities,
         alignment=alignment,

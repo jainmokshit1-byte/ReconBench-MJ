@@ -98,9 +98,8 @@ def _ai_read_invoice(draw: st.DrawFn) -> tuple[Document, set[str]]:
     for name in _NAMES:
         if name in ai_names:
             origin, source = draw(_AI_READ)
-            verification = draw(
-                st.sampled_from([FieldVerification.NONE, FieldVerification.SYSTEM_CHECK])
-            )
+            # D-016: ``system_check`` on an AI value verifies it, so only NONE is unverified.
+            verification = FieldVerification.NONE
         else:
             origin = draw(st.sampled_from([FieldOrigin.ERP_IMPORT, FieldOrigin.MANUAL]))
             source = FieldSource.MANUAL if origin is FieldOrigin.MANUAL else FieldSource.RULE

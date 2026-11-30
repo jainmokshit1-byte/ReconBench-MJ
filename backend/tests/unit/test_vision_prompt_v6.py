@@ -188,6 +188,9 @@ def test_variants_and_reader_versions() -> None:
         "qwen_v5": "vision.prompt.v5.qwen",
         "qwen_v6": "vision.prompt.v6.qwen",
         "qwen_v7": "vision.prompt.v7.qwen",
+        "qwen_v8": "vision.prompt.v8.qwen",
+        "qwen_v9": "vision.prompt.v9.qwen",
+        "qwen_v4c": "vision.prompt.v4c.qwen",
     }
     assert VISION_PROMPT_VERSIONS == {
         "vision_gemini": "vision.prompt.v4.gemini",
@@ -259,7 +262,7 @@ def test_bench_vllm_arm_reads_the_app_reader_and_can_read_v4_again() -> None:
         ("gemini", "qwen", MODEL),
         ("gemini", "qwen_v6", MODEL),
         ("vllm", "gemini", LOCAL_MODEL),
-        ("vllm", "qwen_v9", LOCAL_MODEL),
+        ("vllm", "qwen_v99", LOCAL_MODEL),
     ],
 )
 def test_bench_refuses_a_prompt_variant_of_the_other_provider(

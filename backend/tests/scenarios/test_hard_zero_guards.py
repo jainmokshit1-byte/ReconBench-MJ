@@ -334,10 +334,13 @@ def test_a_link_to_a_po_whose_number_was_read_by_ai_waits_for_a_person(
     assert [link.state for link in result.links] == [expected]
 
 
-# --- FALSE_MATCHED: an invoice read by AI is never Matched before a person verifies it (PD-2b)
+# --- FALSE_MATCHED: an invoice read by AI is never Matched before its values are verified
+# (PD-2b). Since D-016 a ``system_check`` on an AI value also verifies it; the app writes
+# one only when the OCR reading of the same file read the same value
+# (tests/integration/test_pd4d_verify_ai_values.py::test_d016_*).
 
 
-@pytest.mark.parametrize("verification", [FieldVerification.NONE, FieldVerification.SYSTEM_CHECK])
+@pytest.mark.parametrize("verification", [FieldVerification.NONE])
 def test_ai_read_invoice_at_full_confidence_is_never_matched_until_a_person_verifies_it(
     verification: FieldVerification,
 ) -> None:

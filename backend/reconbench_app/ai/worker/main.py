@@ -12,9 +12,14 @@ from procrastinate import App, PsycopgConnector
 from procrastinate.manager import JobManager
 from sqlalchemy.engine import Connection, make_url
 
+from reconbench_app import reading_state
 from reconbench_app.ai.consensus import ConsensusJobDeferrer, enqueue_consensus_run
 from reconbench_app.ai.limits import LimitsState, PriceFile, load_limits, load_prices
-from reconbench_app.ai.task_contracts import AI_QUEUE, register_consensus_task_declaration
+from reconbench_app.ai.task_contracts import (
+    AI_QUEUE,
+    register_consensus_task_declaration,
+    register_rules_fallback_task_declaration,
+)
 from reconbench_app.ai.worker.config import AiWorkerSettings, check_startup_environment
 from reconbench_app.ai.worker.handlers import default_handlers
 from reconbench_app.ai.worker.key_open import Keyring
@@ -50,6 +55,26 @@ def build_consensus_deferrer(app: App) -> ConsensusJobDeferrer:
     return defer_consensus
 
 
+def build_rules_fallback_deferrer(app: App) -> reading_state.FallbackHook:
+    """Defer the general worker's fallback follow-up in the caller's transaction (D-017).
+
+    Built before the app opens, like the consensus deferrer (P3).
+    """
+
+    fallback_task = register_rules_fallback_task_declaration(app)
+    sync_job_manager = JobManager(app.connector.get_sync_connector())
+
+    def defer_fallback(connection: Connection, workspace_id: UUID, document_id: UUID) -> None:
+        deferrer = fallback_task.configure(
+            connection=connection.connection.driver_connection,
+            queueing_lock=f"rules_fallback:{document_id}",
+        )
+        deferrer.job_manager = sync_job_manager
+        deferrer.defer(workspace_id=str(workspace_id), document_id=str(document_id))
+
+    return defer_fallback
+
+
 def main() -> int:
     check_startup_environment(os.environ)
     settings = AiWorkerSettings()
@@ -71,6 +96,7 @@ def main() -> int:
     )
     app = App(connector=PsycopgConnector(conninfo=conninfo))
     defer_consensus = build_consensus_deferrer(app)
+    reading_state.set_fallback_hook(build_rules_fallback_deferrer(app))
 
     def enqueue_consensus(
         connection: Connection,
