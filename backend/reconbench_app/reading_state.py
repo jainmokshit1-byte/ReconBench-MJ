@@ -172,18 +172,25 @@ def _set(
 
 
 def mark_waiting(
-    connection: Connection, workspace_id: UUID, document_id: UUID, *, retry: bool = False
+    connection: Connection,
+    workspace_id: UUID,
+    document_id: UUID,
+    *,
+    retry: bool = False,
+    reread: bool = False,
 ) -> bool:
-    """A new reading starts: from a fresh parse (any state) or a person's Retry (``failed``)."""
+    """A new reading starts: from a fresh parse (any state), a person's Retry (``failed``)
+    or a person's "Read again with AI" of a ``ready`` document (``reread``)."""
 
+    only_from = (READY,) if reread else (FAILED,) if retry else (READY, WAITING, FAILED)
     return _set(
         connection,
         workspace_id,
         document_id,
         state=WAITING,
         failure_code=None,
-        only_from=(FAILED,) if retry else (READY, WAITING, FAILED),
-        bump_version=retry,
+        only_from=only_from,
+        bump_version=retry or reread,
     )
 
 

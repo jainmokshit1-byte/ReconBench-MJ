@@ -7507,6 +7507,49 @@
         ]
       }
     },
+    "/api/v1/documents/{document_id}/reading/reread-ai": {
+      "post": {
+        "description": "Queue a fresh AI reading of a ready scanned document (audited).\n\nSame eligibility as the first AI reading; the document goes back to ``waiting`` and\nthe usual reading stages and rules fallback apply. No provider call is made here.",
+        "operationId": "reread_with_ai_api_v1_documents__document_id__reading_reread_ai_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "document_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Document Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read a ready scanned document again with AI",
+        "tags": [
+          "API v1",
+          "Documents"
+        ]
+      }
+    },
     "/api/v1/documents/{document_id}/reading/reread-rules": {
       "post": {
         "description": "Read the stored file of a ready document again with the rules (audited).\n\nThe result is a new current version; earlier versions stay. Never calls an AI provider.",

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Clock } from "lucide-react";
 
-import { readWithRules, rereadWithRules, retryReading } from "../api/ingestion";
+import { readWithRules, rereadWithAi, rereadWithRules, retryReading } from "../api/ingestion";
 import type { DocumentDetails } from "../api/ingestion";
 import { readingFailureText } from "./readingFailure";
 import { elapsedText, isAiPending, isSlow, stageLabel, useNow } from "./readingStage";
@@ -33,6 +33,7 @@ export function ReadingStatus({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [confirmingAi, setConfirmingAi] = useState(false);
   const document = details["document"] as Record<string, unknown> | undefined;
   const state = document?.["reading_state"];
   const documentId = typeof document?.["id"] === "string" ? document["id"] : null;
@@ -53,6 +54,7 @@ export function ReadingStatus({
     try {
       onSaved(await action(documentId, version, csrfToken));
       setConfirming(false);
+      setConfirmingAi(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The choice could not be saved.");
     } finally {
@@ -61,7 +63,28 @@ export function ReadingStatus({
   };
 
   if (canReread) {
-    // A ready document: a person may have the rules read its stored file again (never AI).
+    // A ready document: a person may have the rules read its stored file again, or (an
+    // invoice) send it to the AI reader again after confirming the cost.
+    // The document payload has no scanned flag, so any ready invoice gets the AI button; the server refuses the rest.
+    const canAi = docType === "invoice";
+    if (confirmingAi && canAi) {
+      return (
+        <section className="verify-unverified-fields" aria-label="Read again with AI">
+          <p className="preview-muted">
+            This sends the scanned invoice to the AI reader again (one AI request). Until the reading is done the invoice is not used in mapping or reconciliation. Earlier versions are kept.
+          </p>
+          <div className="invoice-correction-toolbar">
+            <button className="button button-primary" type="button" disabled={!canSend} onClick={() => void send(rereadWithAi)}>
+              Read with AI
+            </button>
+            <button className="button button-subtle" type="button" disabled={busy} onClick={() => { setConfirmingAi(false); setError(null); }}>
+              Cancel
+            </button>
+          </div>
+          {error ? <p role="alert">{error}</p> : null}
+        </section>
+      );
+    }
     return (
       <section className="verify-unverified-fields" aria-label="Read again with rules">
         {confirming ? (
@@ -83,6 +106,11 @@ export function ReadingStatus({
             <button className="button button-subtle" type="button" disabled={!canSend} onClick={() => setConfirming(true)}>
               Read again with rules
             </button>
+            {canAi ? (
+              <button className="button button-subtle" type="button" disabled={!canSend} onClick={() => setConfirmingAi(true)}>
+                Read again with AI
+              </button>
+            ) : null}
           </div>
         )}
         {error ? <p role="alert">{error}</p> : null}

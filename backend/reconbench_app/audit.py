@@ -60,6 +60,7 @@ AuditAction = Literal[
     "document.reading_retry",
     "document.reading_use_rules",
     "document.reread_rules",
+    "document.reading_reread_ai",
     "document.duplicate_held",
     "document.duplicate_decide",
     "export.create",

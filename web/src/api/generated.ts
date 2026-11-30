@@ -639,6 +639,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/{document_id}/reading/reread-ai": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read a ready scanned document again with AI
+         * @description Queue a fresh AI reading of a ready scanned document (audited).
+         *
+         *     Same eligibility as the first AI reading; the document goes back to ``waiting`` and
+         *     the usual reading stages and rules fallback apply. No provider call is made here.
+         */
+        post: operations["reread_with_ai_api_v1_documents__document_id__reading_reread_ai_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/{document_id}/reading/reread-rules": {
         parameters: {
             query?: never;
@@ -4460,6 +4483,37 @@ export interface operations {
         };
     };
     get_document_raw_api_v1_documents__document_id__raw_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reread_with_ai_api_v1_documents__document_id__reading_reread_ai_post: {
         parameters: {
             query?: never;
             header?: never;

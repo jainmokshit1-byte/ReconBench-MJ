@@ -9,6 +9,7 @@ import { elapsedText, isAiPending, isSlow, stageLabel } from "./readingStage";
 const retryReading = vi.fn();
 const readWithRules = vi.fn();
 const rereadWithRules = vi.fn();
+const rereadWithAi = vi.fn();
 
 vi.mock("../api/ingestion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/ingestion")>();
@@ -17,6 +18,7 @@ vi.mock("../api/ingestion", async (importOriginal) => {
     retryReading: (...args: unknown[]) => retryReading(...args),
     readWithRules: (...args: unknown[]) => readWithRules(...args),
     rereadWithRules: (...args: unknown[]) => rereadWithRules(...args),
+    rereadWithAi: (...args: unknown[]) => rereadWithAi(...args),
   };
 });
 
@@ -25,6 +27,7 @@ afterEach(() => {
   retryReading.mockReset();
   readWithRules.mockReset();
   rereadWithRules.mockReset();
+  rereadWithAi.mockReset();
 });
 
 function details(document: Record<string, unknown>): DocumentDetails {
@@ -127,6 +130,47 @@ describe("ReadingStatus (PD-2f)", () => {
   it("never shows a raw code without words", () => {
     expect(readingFailureText(null)).toBe("the reason was not recorded");
     expect(readingFailureText("SOMETHING_NEW")).toBe("the reading stopped (SOMETHING_NEW)");
+  });
+});
+
+describe("Read again with AI", () => {
+  it("is offered for a ready invoice but not for PO or GRN", () => {
+    render(<ReadingStatus details={details({ reading_state: "ready" })} csrfToken="csrf" onSaved={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Read again with AI" })).toBeTruthy();
+    cleanup();
+    for (const doc_type of ["po", "grn"]) {
+      render(<ReadingStatus details={details({ reading_state: "ready", doc_type })} csrfToken="csrf" onSaved={vi.fn()} />);
+      expect(screen.queryByRole("button", { name: "Read again with AI" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Read again with rules" })).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("confirms, then calls the server with id and version and refreshes", async () => {
+    const saved = details({ reading_state: "waiting", version: 8 });
+    rereadWithAi.mockResolvedValue(saved);
+    const onSaved = vi.fn();
+    render(<ReadingStatus details={details({ reading_state: "ready" })} csrfToken="csrf" onSaved={onSaved} />);
+    fireEvent.click(screen.getByRole("button", { name: "Read again with AI" }));
+    expect(screen.getByText(/sends the scanned invoice to the AI reader again \(one AI request\)/)).toBeTruthy();
+    expect(rereadWithAi).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Read with AI" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+    expect(rereadWithAi).toHaveBeenCalledWith("doc-1", 7, "csrf");
+    expect(rereadWithRules).not.toHaveBeenCalled();
+  });
+
+  it("cancels without calling the server and shows a refusal as an alert", async () => {
+    rereadWithAi.mockRejectedValue(new Error("AI reading is switched off."));
+    render(<ReadingStatus details={details({ reading_state: "ready" })} csrfToken="csrf" onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Read again with AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Read again with AI" })).toBeTruthy();
+    expect(screen.queryByText(/one AI request/)).toBeNull();
+    expect(rereadWithAi).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Read again with AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read with AI" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("AI reading is switched off.");
   });
 });
 

@@ -1146,6 +1146,40 @@ def reread_with_rules(document_id: UUID, request: Request) -> Response:
     )
 
 
+@router.post(
+    "/documents/{document_id}/reading/reread-ai",
+    tags=["Documents"],
+    summary="Read a ready scanned document again with AI",
+)
+@requires("files.upload")
+def reread_with_ai(document_id: UUID, request: Request) -> Response:
+    """Queue a fresh AI reading of a ready scanned document (audited).
+
+    Same eligibility as the first AI reading; the document goes back to ``waiting`` and
+    the usual reading stages and rules fallback apply. No provider call is made here.
+    """
+
+    expected_version = require_if_match(request.headers.get("if-match"))
+    try:
+        result = _service(request).reread_with_ai(
+            _actor(request), document_id, expected_version=expected_version
+        )
+    except (BatchVersionConflict, IngestionFailure) as exc:
+        return _handle_ingestion_error(exc, request)
+    if result is None:
+        return _problem(
+            request,
+            status=404,
+            title="Not found",
+            detail="The document was not found.",
+            code="not_found",
+        )
+    return DecimalJSONResponse(
+        content=to_jsonable(result),
+        headers={"ETag": etag_for_version(int(result["document"]["version"]))},
+    )
+
+
 @router.get("/documents/{document_id}/ai-suggestions", tags=["Documents"])
 @requires("data.view")
 def get_document_ai_suggestions(document_id: UUID, request: Request) -> Response:

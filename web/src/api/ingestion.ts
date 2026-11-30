@@ -496,7 +496,7 @@ export async function verifyAiValues(
 async function readingAction(
   documentId: string,
   version: number,
-  action: "retry" | "use-rules" | "reread-rules",
+  action: "retry" | "use-rules" | "reread-rules" | "reread-ai",
   csrfToken: string,
 ): Promise<DocumentDetails> {
   const response = await request(`/documents/${encodeURIComponent(documentId)}/reading/${action}`, csrfToken, {
@@ -521,6 +521,11 @@ export function readWithRules(documentId: string, version: number, csrfToken: st
 /** Read a ready document's stored file again with the rules: a new current version, older ones kept (audited, never AI). */
 export function rereadWithRules(documentId: string, version: number, csrfToken: string): Promise<DocumentDetails> {
   return readingAction(documentId, version, "reread-rules", csrfToken);
+}
+
+/** Send a ready scanned invoice to the AI reader again: the document waits for the reading (audited, one AI request). */
+export function rereadWithAi(documentId: string, version: number, csrfToken: string): Promise<DocumentDetails> {
+  return readingAction(documentId, version, "reread-ai", csrfToken);
 }
 
 /** Backwards-compatible name retained for invoice-only call sites. */

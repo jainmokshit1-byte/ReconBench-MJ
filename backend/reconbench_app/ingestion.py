@@ -5535,6 +5535,94 @@ class IngestionService:
         return self.get_document(actor.workspace_id, document_id)
 
     @requires("files.upload")
+    def reread_with_ai(
+        self, actor: ActorContext, document_id: UUID, *, expected_version: int
+    ) -> dict[str, Any] | None:
+        """A person asks the active provider to read a ``ready`` scanned document (audited).
+
+        For a scan whose AI reading failed or timed out and fell back to rules (D-017).
+        Same eligibility as the first reading and as Retry (switch on AI, provider ready,
+        page limits: ``hooks.vision_targets``); the request is a fresh attempt for the
+        current version, never a cached answer, and the document waits for it. Nothing is
+        sent from here; the page job and the AI worker do that.
+        """
+
+        hooks = self.ai_hooks
+        enqueue_vision = getattr(self.queue, "enqueue_vision_pages", None)
+        with self.engine.begin() as connection:
+            current = self._locked_reading_document(
+                connection,
+                actor,
+                document_id,
+                expected_version,
+                states=(reading_state.READY, reading_state.WAITING, reading_state.FAILED),
+            )
+            if current is None:
+                return None
+            if current["reading_state"] != reading_state.READY:
+                raise IngestionFailure(
+                    "REREAD_AI_NOT_READY",
+                    "This document is still being read. Wait for it, then try again.",
+                )
+            version_id = cast(UUID, current["current_version_id"])
+            if vision.live_request(connection, actor.workspace_id, version_id):
+                raise IngestionFailure(
+                    "REREAD_AI_ALREADY_QUEUED",
+                    "An AI reading of this document is already queued or being applied.",
+                )
+            subject = vision.load_subject(connection, actor.workspace_id, version_id)
+            if (
+                subject is None
+                or subject.facts.file_format != "pdf"
+                or not subject.facts.scanned
+                or subject.doc_type not in vision.READ_DOC_TYPES
+            ):
+                raise IngestionFailure(
+                    "REREAD_AI_NOT_SCANNED",
+                    "Only a scanned PDF can be read with AI.",
+                )
+            if (
+                hooks is None
+                or enqueue_vision is None
+                or version_id
+                not in hooks.vision_targets(connection, actor.workspace_id, [version_id])
+            ):
+                raise IngestionFailure(
+                    "REREAD_AI_UNAVAILABLE",
+                    "AI reading is off, not connected, or can't read this document "
+                    "(it may already be read by AI, or have too many pages).",
+                )
+            vision.acknowledge_uncertain(
+                connection, actor.workspace_id, version_id, user_id=actor.actor_id
+            )
+            if not reading_state.mark_waiting(
+                connection, actor.workspace_id, document_id, reread=True
+            ):
+                raise IngestionFailure(
+                    "READING_STATE_CHANGED", "This document's reading changed; reload the page."
+                )
+            enqueue_vision(
+                workspace_id=actor.workspace_id,
+                document_version_id=version_id,
+                connection=connection,
+                requested_by=actor.actor_id,
+            )
+            write_audit_event(
+                connection,
+                actor,
+                action="document.reading_reread_ai",
+                target_type="document",
+                target_id=document_id,
+                before_state={
+                    "reading_state": current["reading_state"],
+                    "document_version_id": str(version_id),
+                },
+                after_state={"reading_state": reading_state.WAITING},
+                reason="Ready document read again with AI by user choice.",
+            )
+        return self.get_document(actor.workspace_id, document_id)
+
+    @requires("files.upload")
     def read_with_rules(
         self, actor: ActorContext, document_id: UUID, *, expected_version: int
     ) -> dict[str, Any] | None:
