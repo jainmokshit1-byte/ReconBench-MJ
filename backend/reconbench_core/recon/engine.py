@@ -1724,6 +1724,12 @@ def _apply_financial_checks(
             buyer_state = (
                 place_of_supply[:2] if place_of_supply and place_of_supply[:2].isdigit() else None
             )
+        if buyer_state is None:
+            # No buyer GSTIN or place of supply read: the workspace's own GSTINs, when
+            # they all sit in one state, are the buyer (as parties.buyer_state does).
+            configured = {_gst_state(item) for item in config.buyer_entities}
+            if len(configured) == 1:
+                buyer_state = configured.pop()
         if supplier_state and buyer_state:
             has_igst = (_decimal(_value(header.igst)) or _ZERO) > _ZERO
             has_split_tax = (_decimal(_value(header.cgst)) or _ZERO) > _ZERO or (

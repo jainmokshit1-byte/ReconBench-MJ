@@ -819,7 +819,13 @@ def check_reading(
 
     fields: list[AcceptedField] = []
     by_name: dict[str, list[AcceptedField]] = {}
+    # Fix 4: a total read on a page the reader labelled e-way bill belongs to another
+    # document (it may even balance on its own); it never competes with the invoice's.
+    eway_pages = {item.page for item in reading.pages if item.kind == "eway_bill"}
     for candidate in candidates:
+        if candidate.name in _PICKED_TOTALS and candidate.page in eway_pages:
+            dropped["eway_page_total"] += 1
+            continue
         by_name.setdefault(candidate.name, []).append(candidate)
     resolved: set[tuple[str, Value]] = set()
     pick = _pick_totals(

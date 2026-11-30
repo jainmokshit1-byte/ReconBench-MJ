@@ -17,6 +17,7 @@ from reconbench_core.extraction.vision import (
     SentPage,
     VisionField,
     VisionLine,
+    VisionPageKind,
     VisionReading,
     check_reading,
 )
@@ -168,6 +169,30 @@ def test_two_self_consistent_sets_tie_and_the_page_rule_decides() -> None:
     assert _kept(check, "cgst_total") == [(Decimal("180.00"), 2, ("page_conflict",))]
     assert _kept(check, "sgst_total") == [(Decimal("180.00"), 2, ("page_conflict",))]
     assert _kept(check, "grand_total") == [(Decimal("2360.00"), 2, ("page_conflict",))]
+
+
+def test_totals_on_a_page_labelled_eway_bill_never_take_part() -> None:
+    # Fix 4: the attached e-way bill of another invoice balances too; its totals are left
+    # out before the pick (the merge leaves that page out anyway), so the invoice's own
+    # totals stay, with no conflict.
+    reading = VisionReading(
+        "invoice",
+        fields=(
+            _field("taxable_total", "1,000.00", 1),
+            _field("cgst_total", "90.00", 1),
+            _field("sgst_total", "90.00", 1),
+            _field("grand_total", "1,180.00", 1),
+            _field("taxable_total", "2,000.00", 2),
+            _field("cgst_total", "180.00", 2),
+            _field("sgst_total", "180.00", 2),
+            _field("grand_total", "2,360.00", 2),
+        ),
+        pages=(VisionPageKind(1, "invoice", None), VisionPageKind(2, "eway_bill", None)),
+    )
+    check = check_reading(reading, pages=PAGES)
+    assert _kept(check, "taxable_total") == [(Decimal("1000.00"), 1, ())]
+    assert _kept(check, "grand_total") == [(Decimal("1180.00"), 1, ())]
+    assert check.dropped.get("eway_page_total") == 4
 
 
 def test_clean_totals_are_untouched() -> None:
