@@ -46,6 +46,8 @@
 - Current status (auto-loaded): @docs/claude/PROJECT_STATUS.md
 - Decisions (read on demand): docs/claude/DECISIONS.md
 - Known issues (read on demand): docs/claude/KNOWN_ISSUES.md
+- Old whole-repo snapshots (9 Oct, 13 Nov; stale, git-ignored, read only if asked): `.claude/context/`
+- OCR lab (git-ignored; real invoices, truth, page images, trained models): `ocr-lab/README.md`; source PDFs in `test invoice/`
 
 ## Working rules
 Priority: correctness > safety > token savings. Never skip necessary verification to save tokens.

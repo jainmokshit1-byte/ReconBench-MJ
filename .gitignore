@@ -28,3 +28,10 @@ golden/**/documents/
 Thumbs.db
 /work/
 deploy/secrets/
+
+# Owner's real test invoices and everything derived from them (page images, truth, trained OCR models)
+/test invoice/
+/ocr-lab/
+/.import_linter_cache/
+# Claude working context: local snapshots, not project docs
+/.claude/context/
