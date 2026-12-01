@@ -275,6 +275,55 @@ def _commercially_identical(left: DocLine, right: DocLine) -> bool:
     )
 
 
+_GENERIC_WORDS = frozenset(
+    {
+        "and", "for", "with", "the", "make", "model", "item", "items", "part", "code",
+        "nos", "pcs", "set", "sets", "unit", "units", "qty", "new", "type", "size",
+        "of", "to", "up", "two", "one", "from", "per", "each", "mm", "cm", "mtr", "box",
+    }
+)  # fmt: skip
+
+
+def _product_words(item: NormalizedItem) -> set[str]:
+    return {
+        token
+        for token in item.tokens
+        if len(token) >= 3 and token.isalpha() and token not in _GENERIC_WORDS
+    }
+
+
+def _numbers_identify(
+    invoice_line: DocLine,
+    po_line: DocLine,
+    invoice_goods: list[DocLine],
+    po_lines: list[DocLine],
+) -> bool:
+    """D-022: quantity, rate and amount pick out this PO line and nothing else.
+
+    Every number is read and equal to the paisa (quantity and rate non-zero), no other PO
+    line has the same quantity and rate, no other invoice line has them either, the words
+    share at least one product word and no spec conflicts. A different product with equal
+    numbers and no shared word stays not on PO (SCN-08).
+    """
+
+    amounts = _field_value(invoice_line.amount), _field_value(po_line.amount)
+    if (
+        not _commercially_identical(invoice_line, po_line)
+        or None in amounts
+        or amounts[0] != amounts[1]
+    ):
+        return False
+    if sum(1 for other in po_lines if _commercially_identical(invoice_line, other)) != 1:
+        return False
+    if sum(1 for other in invoice_goods if _commercially_identical(other, po_line)) != 1:
+        return False
+    left = normalize_item_text(_field_value(invoice_line.description) or "")
+    right = normalize_item_text(_field_value(po_line.description) or "")
+    return not spec_tokens_conflict(left, right) and bool(
+        _product_words(left) & _product_words(right)
+    )
+
+
 def _relative_proximity(left: Decimal | None, right: Decimal | None) -> Decimal | None:
     if left is None or right is None:
         return None
@@ -342,6 +391,7 @@ def align_lines(
     config: AlignmentConfig,
     *,
     explicit_link: bool = False,
+    numbers_identify: bool = False,
 ) -> tuple[AlignmentResult, ...]:
     """Assign invoice lines to PO lines by similarity, independent of input order.
 
@@ -457,6 +507,30 @@ def align_lines(
             score=score,
             state=_alignment_state(score, config, explicit_single_line),
         )
+
+    # D-022: under a referenced (not content-inferred) link, a line whose quantity, rate and
+    # amount pick out exactly one PO line, with a shared product word, is that line even when
+    # the wording read poorly (a cut-off or reworded description).
+    if numbers_identify and explicit_link:
+        for invoice_line in invoice_goods:
+            current = result_by_line[_line_key(invoice_line)]
+            if current.state is AlignmentState.ALIGNED:
+                continue
+            matches = [
+                po_line
+                for po_line in sorted_pos
+                if _numbers_identify(invoice_line, po_line, invoice_goods, sorted_pos)
+            ]
+            if len(matches) != 1:
+                continue
+            row_index = invoice_goods.index(invoice_line)
+            column_index = sorted_pos.index(matches[0])
+            result_by_line[_line_key(invoice_line)] = AlignmentResult(
+                invoice_line_no=invoice_line.line_no,
+                po_line_no=matches[0].line_no,
+                score=max(scores[row_index][column_index], config.item_aligned),
+                state=AlignmentState.ALIGNED,
+            )
 
     # A person's "Accept item match" ties the line to that PO line, whatever the score.
     po_index_by_no = {str(po_line.line_no): index for index, po_line in enumerate(sorted_pos)}

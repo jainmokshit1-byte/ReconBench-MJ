@@ -2051,6 +2051,7 @@ def evaluate(
                 po_record.document.lines,
                 config.alignment,
                 explicit_link=explicit_link,
+                numbers_identify=True,
             ):
                 alignment_by_line[(po_id, alignment.invoice_line_no)] = alignment
 

@@ -196,6 +196,27 @@ _MAX_UOM = 20
 _LINE_CONTENT = frozenset(
     {"description", "amount", "quantity", "received_qty", "accepted_qty", "rejected_qty"}
 )
+# A bank/payment block or a totals row read as an item line (no quantity, no rate).
+_BANK_TEXT = re.compile(
+    r"\b(BANK|IFSC|A\s*/?\s*C\s*NO|ACCOUNT\s*(?:NO|NUMBER)|BRANCH|UPI|SWIFT)\b", re.IGNORECASE
+)
+_FOOTER_START = re.compile(
+    r"^\s*(ROUND\s*OFF|ROUNDED\s*OFF|GROSS\s+TOTAL|GRAND\s+TOTAL|SUB\s*TOTAL|TOTAL|"
+    r"TAXABLE\s+VALUE|AMOUNT\s+IN\s+WORDS|AMOUNT\s+CHARGEABLE)\b",
+    re.IGNORECASE,
+)
+_FOOTER_AMOUNT_FIELDS = frozenset(
+    {"taxable_total", "cgst_total", "sgst_total", "igst_total", "round_off", "grand_total"}
+)
+# A totals phrase after the item's own words; the tail must be only totals words, brackets
+# and numbers (an item name such as "Total Station Kit" is never cut).
+_TOTALS_TAIL = re.compile(
+    r"\s+(?=(?:ROUND\s*OFF|ROUNDED\s*OFF|GROSS\s+TOTAL|GRAND\s+TOTAL|TOTAL|AMOUNT\s+IN\s+WORDS)\b)",
+    re.IGNORECASE,
+)
+_TOTALS_WORDS = frozenset(
+    {"ROUND", "ROUNDED", "OFF", "ROUNDOFF", "GROSS", "GRAND", "SUB", "TOTAL", "TAXABLE", "VALUE"}
+)
 _NUMBER_TOKEN = re.compile(r"\(?-?[\d,]*\.?\d+\)?")
 _CURRENCY_WORDS = re.compile(r"(?i)(?:₹|\bRs\.?|\bINR\b|/-|\bonly\b|\bDr\.?|\bCr\.?)")
 _REF_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9/_.\-]*")
@@ -465,6 +486,38 @@ def normalize_field(kind: FieldKind, text: str) -> Value | None:
     # gstin
     facts = validate_gstin(re.sub(r"[^0-9A-Za-z]", "", text))
     return facts.normalized if facts.is_valid else None
+
+
+def _strip_totals_tail(text: str) -> str | None:
+    """The description without a trailing totals phrase, or None when nothing is cut."""
+    for match in _TOTALS_TAIL.finditer(text):
+        head, tail = text[: match.start()].rstrip(), text[match.end() :]
+        if not head:
+            continue
+        if re.match(r"(?i)amount\s+in\s+words\b", tail):
+            return head
+        words = re.findall(r"[A-Za-z]+|\d+(?:[.,]\d+)*", tail)
+        if all(
+            word.upper() in _TOTALS_WORDS or word[0].isdigit() or word.upper() == "P"
+            for word in words
+        ):
+            return head
+    return None
+
+
+def _is_footer_line(
+    description: object, values: Mapping[str, Any], header_totals: set[Decimal]
+) -> bool:
+    """A bank block or totals row with no quantity and no rate; never a priced item."""
+    if not isinstance(description, str):
+        return False
+    if values.get("quantity") is not None or values.get("rate") is not None:
+        return False
+    amount = values.get("amount")
+    if _FOOTER_START.match(description):
+        return amount is None or amount in header_totals
+    # Bank words can sit in an item name ("power bank"): only a line with no amount at all.
+    return amount is None and _BANK_TEXT.search(description) is not None
 
 
 def _cell_value(kind: CellKind, text: str) -> Value | None:
@@ -926,6 +979,25 @@ def check_reading(
         if not values.keys() & _LINE_CONTENT:
             dropped["empty_line"] += 1
             continue
+        header_totals = {
+            entry.value
+            for entry in fields
+            if entry.name in _FOOTER_AMOUNT_FIELDS and isinstance(entry.value, Decimal)
+        }
+        if _is_footer_line(values.get("description"), values, header_totals):
+            dropped["footer_line"] += 1
+            continue
+        description = values.get("description")
+        if isinstance(description, str):
+            stripped = _strip_totals_tail(description)
+            if stripped is not None:
+                dropped["footer_text_stripped"] += 1
+                cells = [
+                    AcceptedCell(cell.name, stripped, stripped)
+                    if cell.name == "description"
+                    else cell
+                    for cell in cells
+                ]
         amount = values.get("amount")
         if _split_tax_rate(values):
             # "CGST 9%" read as the line's rate: the half of the real GST rate, so it is
