@@ -222,6 +222,40 @@ def _unverified_ai_values(document: Document) -> tuple[str, ...]:
     )
 
 
+# D-023 (policy ``descriptive_ai_values``, default off): descriptive AI values that no
+# payment check depends on stop holding an invoice in review. Never quantity, rate, amount,
+# tax, totals, numbers, dates, GSTIN, irn, po_refs or buyer fields. ``e_way_bill_no`` is NOT
+# set aside: mapping/links.py reads it (reverse-lookup ignore list and source text).
+_SET_ASIDE_LINE_FIELDS = frozenset({"description", "uom", "hsn_sac", "item_code"})
+_LINE_VALUE_NAME = re.compile(r"line (\d+) (\w+)")
+
+
+def _set_aside_descriptive(
+    unverified: tuple[str, ...], *, vendor_agrees: bool, aligned_lines: frozenset[int]
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Split the unverified AI values into those that still need a person and those set aside."""
+
+    kept: list[str] = []
+    aside: dict[str, str] = {}
+    for name in unverified:
+        parsed = _LINE_VALUE_NAME.fullmatch(name)
+        if name == "vendor_name" and vendor_agrees:
+            aside[name] = "supplier GSTIN is verified and every linked PO has the same vendor"
+        elif (
+            parsed is not None
+            and parsed.group(2) in _SET_ASIDE_LINE_FIELDS
+            and int(parsed.group(1)) in aligned_lines
+        ):
+            aside[name] = "the line is aligned to a PO line"
+        else:
+            kept.append(name)
+    return tuple(kept), aside
+
+
+def _set_aside_evidence(aside: dict[str, str]) -> list[dict[str, str]]:
+    return [{"field": name, "reason": reason} for name, reason in aside.items()]
+
+
 # Verify-by-match (D-013). The checks a full proof may lift: each asks a person to
 # look at a reading, and the proof is independent evidence that the reading is right.
 _PROOF_LIFTABLE = frozenset({"s1.ai_values_verified", "s1.extraction_gate", "s2.link_confidence"})
@@ -1942,23 +1976,10 @@ def evaluate(
                 )
             )
             case_reasons[invoice.document_id].append(gate_code)
-        if unverified_ai[invoice.document_id]:
-            # A value read by AI counts only after a person verifies it (PD-2b).
-            case_header_checks[invoice.document_id].append(
-                _make_check(
-                    "s1.ai_values_verified",
-                    CheckOutcome.REVIEW,
-                    code=ReasonCode.AI_VALUE_UNVERIFIED,
-                    level=ReasonLevel.REVIEW,
-                    expected=Decimal("0"),
-                    actual=Decimal(len(unverified_ai[invoice.document_id])),
-                    evidence={
-                        "message": "Values read by AI count only after a person verifies them.",
-                        "fields": list(unverified_ai[invoice.document_id]),
-                    },
-                )
-            )
-            case_reasons[invoice.document_id].append(ReasonCode.AI_VALUE_UNVERIFIED)
+        # The AI-values check is added after the line alignment (D-023 needs it), at this
+        # place in the lists so the order of checks and reasons stays as it was.
+        ai_check_at = len(case_header_checks[invoice.document_id])
+        ai_reason_at = len(case_reasons[invoice.document_id])
         if ReasonCode.AI_LINES_MISSING in invoice.document.reason_codes:
             # The AI reading left out lines the rules read; a person checks the line list.
             case_header_checks[invoice.document_id].append(
@@ -2054,6 +2075,63 @@ def evaluate(
                 numbers_identify=True,
             ):
                 alignment_by_line[(po_id, alignment.invoice_line_no)] = alignment
+
+        set_aside: dict[str, str] = {}
+        if config.descriptive_ai_values == "on" and unverified_ai[invoice.document_id]:
+            # D-023: descriptive values no payment check depends on stop holding the invoice.
+            invoice_gstin = _text(_value(invoice.document.header.vendor_gstin))
+            linked_pos = [po_documents.get(link.to_document_id) for link in invoice_links]
+            vendor_agrees = bool(
+                invoice_gstin
+                and "vendor_gstin" not in unverified_ai[invoice.document_id]
+                and invoice.vendor_id is not None
+                and linked_pos
+                and all(po is not None and po.vendor_id == invoice.vendor_id for po in linked_pos)
+            )
+            aligned_lines = frozenset(
+                line_no
+                for (_, line_no), alignment in alignment_by_line.items()
+                if alignment.state is AlignmentState.ALIGNED and alignment.po_line_no is not None
+            )
+            kept, set_aside = _set_aside_descriptive(
+                unverified_ai[invoice.document_id],
+                vendor_agrees=vendor_agrees,
+                aligned_lines=aligned_lines,
+            )
+            unverified_ai[invoice.document_id] = kept
+        if unverified_ai[invoice.document_id]:
+            # A value read by AI counts only after a person verifies it (PD-2b).
+            ai_evidence: dict[str, Any] = {
+                "message": "Values read by AI count only after a person verifies them.",
+                "fields": list(unverified_ai[invoice.document_id]),
+            }
+            if set_aside:
+                ai_evidence["set_aside"] = _set_aside_evidence(set_aside)
+            case_header_checks[invoice.document_id].insert(
+                ai_check_at,
+                _make_check(
+                    "s1.ai_values_verified",
+                    CheckOutcome.REVIEW,
+                    code=ReasonCode.AI_VALUE_UNVERIFIED,
+                    level=ReasonLevel.REVIEW,
+                    expected=Decimal("0"),
+                    actual=Decimal(len(unverified_ai[invoice.document_id])),
+                    evidence=ai_evidence,
+                ),
+            )
+            case_reasons[invoice.document_id].insert(ai_reason_at, ReasonCode.AI_VALUE_UNVERIFIED)
+        elif set_aside:
+            case_header_checks[invoice.document_id].insert(
+                ai_check_at,
+                _make_check(
+                    "s1.ai_values_verified",
+                    CheckOutcome.PASS,
+                    evidence={
+                        "message": "The AI values no payment check depends on were set aside.",
+                        "set_aside": _set_aside_evidence(set_aside),
+                    },
+                ),
+            )
 
         checked_link_ids: set[UUID] = set()
         checked_grn_link_ids: set[UUID] = set()

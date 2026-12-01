@@ -3921,6 +3921,15 @@
             "title": "Date Order Level",
             "type": "string"
           },
+          "descriptive_ai_values": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Descriptive Ai Values",
+            "type": "string"
+          },
           "duplicate": {
             "$ref": "#/components/schemas/DuplicatePolicyBody"
           },

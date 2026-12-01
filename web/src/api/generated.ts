@@ -2675,6 +2675,12 @@ export interface components {
              * @enum {string}
              */
             date_order_level: "fail" | "warn";
+            /**
+             * Descriptive Ai Values
+             * @default off
+             * @enum {string}
+             */
+            descriptive_ai_values: "off" | "on";
             duplicate: components["schemas"]["DuplicatePolicyBody"];
             /**
              * Handwritten Cross Auto

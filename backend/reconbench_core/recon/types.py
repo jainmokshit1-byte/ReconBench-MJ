@@ -82,6 +82,9 @@ class ReconciliationConfig(FrozenModel):
     # Verify-by-match (D-013): "on" lets an invoice whose reading is proved by its PO,
     # GRN and own arithmetic match without a person's check of each value.
     proof_by_match: Literal["off", "on"] = "off"
+    # D-023: "on" sets aside a few descriptive AI values (vendor name, aligned-line description,
+    # uom, hsn_sac, item_code) that no payment check depends on.
+    descriptive_ai_values: Literal["off", "on"] = "off"
     date_order_level: Literal["fail", "warn"] = "fail"
     tax_rates: tuple[DecimalValue, ...] = (
         Decimal("5"),
