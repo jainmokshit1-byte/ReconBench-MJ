@@ -81,6 +81,7 @@ class MappingConfig(FrozenModel):
     """Link thresholds and configured confidences from the active engine config."""
 
     link_auto_accept: DecimalValue = Decimal("0.95")
+    handwritten_cross_auto: bool = False
     confidence_labeled: DecimalValue = Decimal("0.99")
     confidence_reverse: DecimalValue = Decimal("0.97")
     confidence_via_grn: DecimalValue = Decimal("0.95")
@@ -1364,37 +1365,36 @@ def _cites_po(grn: Document, po_number: str | None) -> bool:
     return bool(number) and any(_canonical(str(value)) == number for value in values)
 
 
-def _handwritten_header_links(
+@dataclass(frozen=True)
+class _Triple:
+    po: MappingPO | None
+    po_basis: str
+    grn: MappingDocument | None
+    cross: bool
+    vendor: str
+    total: Decimal
+
+
+def _handwritten_matches(
     source: MappingDocument,
     documents: tuple[MappingDocument, ...],
     purchase_orders: tuple[MappingPO, ...],
-    existing: tuple[ProposedLink, ...],
-    config: MappingConfig,
-) -> tuple[ProposedLink, ...]:
-    """Typed handwritten references corroborated at header level (WI-D4, owner 21 Oct).
-
-    Suggestions only, never auto. A PO-type reference may point only to a PO and a
-    GRN-type reference only to a GRN (D88). Every condition must hold: the vendor GSTIN
-    on the invoice equals the target's; the invoice grand total equals the target's
-    total within one rupee (for a PO, or the total of a GRN that cites that PO: a
-    partial delivery); and no other document of that type has the same number and
-    vendor. A handwritten GRN whose own PO reference is the handwritten PO is recorded
-    as extra evidence on both links.
-    """
+) -> _Triple | None:
+    """Typed handwritten PO and GRN matches of an invoice (shared by the suggestion and
+    the D-021 promotion), or ``None`` when the invoice has no vendor GSTIN or total."""
 
     if not isinstance(source.document.header, InvoiceHeader):
-        return ()
+        return None
     vendor = _gstin_value(source.document, "vendor_gstin")
     total = _self_supported_total(source.document)
     if vendor is None or total is None:
-        return ()
+        return None
     grns = tuple(
         peer
         for peer in documents
         if peer.document.header.doc_type is DocType.GRN
         and _gstin_value(peer.document, "vendor_gstin") == vendor
     )
-    linked = {(link.link_type, link.to_document_id) for link in existing}
 
     def unique(candidates: list[Any]) -> Any | None:
         return candidates[0] if len(candidates) == 1 else None
@@ -1438,6 +1438,32 @@ def _handwritten_header_links(
         and grn_match is not None
         and _cites_po(grn_match.document, _doc_no(po_match.document))
     )
+    return _Triple(po_match, po_basis, grn_match, cross, vendor, total)
+
+
+def _handwritten_header_links(
+    source: MappingDocument,
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    existing: tuple[ProposedLink, ...],
+    config: MappingConfig,
+) -> tuple[ProposedLink, ...]:
+    """Typed handwritten references corroborated at header level (WI-D4, owner 21 Oct).
+
+    Suggestions only, never auto. A PO-type reference may point only to a PO and a
+    GRN-type reference only to a GRN (D88). Every condition must hold: the vendor GSTIN
+    on the invoice equals the target's; the invoice grand total equals the target's
+    total within one rupee (for a PO, or the total of a GRN that cites that PO: a
+    partial delivery); and no other document of that type has the same number and
+    vendor. A handwritten GRN whose own PO reference is the handwritten PO is recorded
+    as extra evidence on both links.
+    """
+
+    triple = _handwritten_matches(source, documents, purchase_orders)
+    if triple is None:
+        return ()
+    po_match, po_basis, grn_match, cross = triple.po, triple.po_basis, triple.grn, triple.cross
+    linked = {(link.link_type, link.to_document_id) for link in existing}
     extra = "; handwritten GRN cites the handwritten PO" if cross else ""
     links: list[ProposedLink] = []
     if po_match is not None and (LinkType.INV_PO, po_match.document_id) not in linked:
@@ -1476,6 +1502,136 @@ def _handwritten_header_links(
             )
         )
     return tuple(links)
+
+
+_CROSS_EVIDENCE = "three-way handwritten agreement (D-021)"
+
+
+def _promote_handwritten_cross(
+    output: dict[UUID, LinkResolution],
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    config: MappingConfig,
+) -> set[tuple[UUID, LinkType, UUID, LinkLevel, int | None]]:
+    """Turn a handwritten PO and GRN link pair AUTO when three sources agree (D-021).
+
+    The invoice's typed handwritten PO and GRN references, the invoice's own verified
+    vendor GSTIN and total, and the GRN's printed PO reference (a GRN-PO link that is
+    auto or confirmed) must all name the same PO and GRN. Anything else stays suggested.
+    Updates ``output`` in place and returns the keys of the promoted links.
+    """
+
+    promoted: set[tuple[UUID, LinkType, UUID, LinkLevel, int | None]] = set()
+    pos_by_id = {po.document_id: po for po in purchase_orders}
+    for source in documents:
+        if source.document.header.doc_type is not DocType.INVOICE:
+            continue
+        triple = _handwritten_matches(source, documents, purchase_orders)
+        if triple is None or triple.po is None or triple.grn is None or not triple.cross:
+            continue
+        po, grn = triple.po, triple.grn
+        header = source.document.header
+        if not isinstance(header, InvoiceHeader):
+            continue
+        if not _field_is_verified(header.vendor_gstin):
+            continue
+        if (
+            _has_unverified_ai_values(po.document)
+            or _has_unverified_ai_values(grn.document)
+            or split_unconfirmed(source.document)
+            or split_unconfirmed(po.document)
+            or split_unconfirmed(grn.document)
+        ):
+            continue
+        if po.document_id in source.rejected_po_ids or not _po_is_open(po):
+            continue
+        if po.document_id in grn.rejected_po_ids:
+            continue
+        # The GRN's own printed PO reference: exactly this PO, settled without a person's doubt.
+        grn_links = [
+            link
+            for link in output[grn.document_id].links
+            if link.link_type is LinkType.GRN_PO and link.state is not LinkState.REJECTED
+        ]
+        if not grn_links or any(link.to_document_id != po.document_id for link in grn_links):
+            continue
+        if not any(link.state in {LinkState.AUTO, LinkState.CONFIRMED} for link in grn_links):
+            continue
+        # Other handwritten PO or GRN references on the invoice must not name another document.
+        vendor = triple.vendor
+        if any(
+            other.document_id != po.document_id
+            and _gstin_value(other.document, "vendor_gstin") == vendor
+            and _typed_ref_names(_typed_refs(source.document, "po"), _doc_no(other.document))
+            for other in pos_by_id.values()
+        ):
+            continue
+        if any(
+            other.document_id != grn.document_id
+            and other.document.header.doc_type is DocType.GRN
+            and _gstin_value(other.document, "vendor_gstin") == vendor
+            and _typed_ref_names(_typed_refs(source.document, "grn"), _doc_no(other.document))
+            for other in documents
+        ):
+            continue
+        links = output[source.document_id].links
+        live = [link for link in links if link.state is not LinkState.REJECTED]
+        if any(
+            (link.link_type is LinkType.INV_PO and link.to_document_id != po.document_id)
+            or (link.link_type is LinkType.INV_GRN and link.to_document_id != grn.document_id)
+            for link in live
+        ):
+            continue
+        if any(
+            link.state is LinkState.REJECTED
+            and link.to_document_id in {po.document_id, grn.document_id}
+            for link in links
+        ):
+            continue
+        if not any(
+            link.link_type is LinkType.INV_PO and link.to_document_id == po.document_id
+            for link in live
+        ) or not any(
+            link.link_type is LinkType.INV_GRN and link.to_document_id == grn.document_id
+            for link in live
+        ):
+            continue
+        updated: list[ProposedLink] = []
+        for link in links:
+            if (
+                link.state is LinkState.SUGGESTED
+                and link.link_type in {LinkType.INV_PO, LinkType.INV_GRN}
+                and link.to_document_id in {po.document_id, grn.document_id}
+            ):
+                link = link.model_copy(
+                    update={
+                        "state": LinkState.AUTO,
+                        "confidence": max(link.confidence, config.link_auto_accept),
+                        "evidence": f"{link.evidence}; {_CROSS_EVIDENCE}",
+                    }
+                )
+                promoted.add(
+                    (
+                        source.document_id,
+                        link.link_type,
+                        link.to_document_id,
+                        link.level,
+                        link.line_no,
+                    )
+                )
+            updated.append(link)
+        prior = output[source.document_id]
+        outcome = prior.outcome
+        if (
+            outcome is ResolutionOutcome.SUGGESTED
+            and not prior.candidates
+            and not any(link.state is LinkState.SUGGESTED for link in updated)
+        ):
+            outcome = ResolutionOutcome.LINKED
+        output[source.document_id] = prior.model_copy(
+            update={"links": tuple(updated), "outcome": outcome}
+        )
+    return promoted
 
 
 def _part_identity(invoice_line: DocLine, po_line: DocLine, config: MappingConfig) -> Decimal:
@@ -3436,6 +3592,12 @@ def resolve_links(
             )
             last_issues[source.document_id] = (None, None)
 
+    promoted_cross = (
+        _promote_handwritten_cross(output, sorted_documents, sorted_pos, selected_config)
+        if selected_config.handwritten_cross_auto
+        else set()
+    )
+
     updates_by_source: dict[UUID, list[FieldVerificationUpdate]] = {}
     for update in verification_updates:
         updates_by_source.setdefault(update.document_id, []).append(update)
@@ -3486,7 +3648,18 @@ def resolve_links(
                     )
                     if link.state is LinkState.AUTO
                     and unverified_ai
-                    & {source.document_id, link.to_document_id, link.via_document_id}
+                    & (
+                        {link.to_document_id, link.via_document_id}
+                        if (
+                            source.document_id,
+                            link.link_type,
+                            link.to_document_id,
+                            link.level,
+                            link.line_no,
+                        )
+                        in promoted_cross
+                        else {source.document_id, link.to_document_id, link.via_document_id}
+                    )
                     else link
                     for link in result.links
                 )

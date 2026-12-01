@@ -3924,6 +3924,15 @@
           "duplicate": {
             "$ref": "#/components/schemas/DuplicatePolicyBody"
           },
+          "handwritten_cross_auto": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Handwritten Cross Auto",
+            "type": "string"
+          },
           "nonexact_tail_min_digits": {
             "minimum": 1.0,
             "title": "Nonexact Tail Min Digits",

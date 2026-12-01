@@ -138,6 +138,9 @@ class PoliciesBody(_ConfigModel):
     proof_by_match: Literal["off", "on"] = "on"
     # A total picked by the invoice's own arithmetic and backed by the OCR reading needs no click.
     vision_arithmetic_proof: Literal["off", "on"] = "off"
+    # D-021: a handwritten PO + GRN reference that agree three ways (GRN prints that PO,
+    # verified GSTIN, total) may link automatically.
+    handwritten_cross_auto: Literal["off", "on"] = "off"
 
 
 class SynonymsBody(_ConfigModel):

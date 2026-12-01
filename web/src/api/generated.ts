@@ -2676,6 +2676,12 @@ export interface components {
              */
             date_order_level: "fail" | "warn";
             duplicate: components["schemas"]["DuplicatePolicyBody"];
+            /**
+             * Handwritten Cross Auto
+             * @default off
+             * @enum {string}
+             */
+            handwritten_cross_auto: "off" | "on";
             /** Nonexact Tail Min Digits */
             nonexact_tail_min_digits: number;
             /**

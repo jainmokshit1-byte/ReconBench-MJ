@@ -249,6 +249,7 @@ def mapping_config_from_body(body: object) -> MappingConfig:
         quantity_tolerance_abs=_decimal(quantity_tolerance.get("abs"), "0"),
         limit_mode=ToleranceMode(str(tolerances.get("limit_mode", "or"))),
         alignment=alignment,
+        handwritten_cross_auto=str(policies.get("handwritten_cross_auto", "off")) == "on",
     )
 
 
