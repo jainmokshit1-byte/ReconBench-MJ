@@ -221,6 +221,59 @@ def test_the_active_candidate_gets_the_version_when_another_is_withdrawn(
     assert len([row for row in harness.documents() if row.withdrawn_at is None]) == 1
 
 
+def test_active_document_of_the_file_beats_a_withdrawn_exact_match(
+    ingestion_engine: Engine, tmp_path: Path
+) -> None:
+    harness = _Harness(ingestion_engine, tmp_path)
+    amounts_b = ("100.00", "50.00")
+    first = harness.upsert(AMOUNTS_V1)  # document A, active, fingerprint fA
+    withdrawn_id, withdrawn_version = new_id(), new_id()
+    with ingestion_engine.begin() as connection:
+        connection.execute(
+            sa.insert(metadata.tables["document"]).values(
+                id=withdrawn_id,
+                workspace_id=harness.workspace_id,
+                doc_type="invoice",
+                natural_key=hashlib.sha256(withdrawn_id.bytes).hexdigest(),
+                doc_no="INV-SYN-ID-001",
+                withdrawn_at=datetime(2026, 11, 1, tzinfo=UTC),
+            )
+        )
+        connection.execute(
+            sa.insert(metadata.tables["document_version"]).values(
+                id=withdrawn_version,
+                workspace_id=harness.workspace_id,
+                document_id=withdrawn_id,
+                seq=1,
+                content_hash=hashlib.sha256(b"withdrawn-b").hexdigest(),
+                extraction_method="pdf_ocr",
+                reading_method="rules",
+                needs_verification=True,
+                source_file_id=harness.file_id,
+                parser_version=PARSER_VERSION,
+                created_by=harness.user_id,
+            )
+        )
+        connection.execute(
+            sa.insert(metadata.tables["document_identity"]).values(
+                workspace_id=harness.workspace_id,
+                document_version_id=withdrawn_version,
+                source_sha256=harness.file_sha,
+                source_locator=_LOCATOR,
+                page_hashes=[item.value for item in _HASHES],
+                content_fingerprint=content_fingerprint(_invoice(amounts_b)),
+            )
+        )
+    # Re-parse gives fingerprint fB: the exact match finds only withdrawn B.
+    second = harness.upsert(amounts_b)
+    assert second[0] not in {"new", "held"}
+    assert second[1] == first[1]
+    by_id = {row.id: row.withdrawn_at for row in harness.documents()}
+    assert by_id[first[1]] is None
+    assert by_id[withdrawn_id] is not None
+    assert harness.version_count(first[1]) == 2
+
+
 def test_a_different_file_is_not_matched_by_the_source_rule(
     ingestion_engine: Engine, tmp_path: Path
 ) -> None:

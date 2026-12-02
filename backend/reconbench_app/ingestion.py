@@ -3065,7 +3065,14 @@ class IngestionService:
                 == [item.value for item in sorted(page_hashes, key=lambda item: item.page)],
             )
             candidate_ids = set(connection.scalars(exact_query.distinct()).all())
-            if not candidate_ids:
+            exact_all_withdrawn = bool(candidate_ids) and not connection.scalar(
+                sa.select(sa.func.count()).where(
+                    document_table.c.workspace_id == workspace_id,
+                    document_table.c.id.in_(candidate_ids),
+                    document_table.c.withdrawn_at.is_(None),
+                )
+            )
+            if not candidate_ids or exact_all_withdrawn:
                 # Same file bytes, same position in the file and same page images are
                 # the same source document, even when a parser change moved the
                 # content fingerprint (a junk line left out). This is also stronger
@@ -3083,7 +3090,9 @@ class IngestionService:
                     identity_table.c.source_sha256 == file_sha,
                     identity_table.c.source_locator == document.source_locator,
                 )
-                candidate_ids = set(connection.scalars(source_match_query.distinct()).all())
+                # Exact matches that are all withdrawn must not hide a live document
+                # of the same source: add it so the one-active rule below picks it.
+                candidate_ids |= set(connection.scalars(source_match_query.distinct()).all())
             if not candidate_ids:
                 fingerprint_rows = connection.execute(
                     identity_query.with_only_columns(
