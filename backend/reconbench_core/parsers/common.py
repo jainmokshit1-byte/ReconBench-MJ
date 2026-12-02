@@ -328,6 +328,7 @@ def _parse_decimal_field(
     confidence: Decimal,
     warnings: list[ParseWarning],
     locator: str,
+    unit: str | None = None,
 ) -> FieldValue[Decimal] | None:
     if raw is None or not raw.strip():
         return None
@@ -335,6 +336,11 @@ def _parse_decimal_field(
     if field_name == "tax_rate" and text.endswith("%"):
         text = text[:-1].strip()
     text = re.sub(r"\s*/?\s*(?:NOS|PCS|EA|UNIT|KG|KGS|MTR|M)\s*$", "", text, flags=re.I)
+    own_unit = (unit or "").strip()
+    if own_unit[:1].isalpha():
+        # KI-021: the line's own unit word only; any other word still fails. A unit that
+        # does not start with a letter (a misread "1") must never eat a digit.
+        text = re.sub(rf"\s*/?\s*{re.escape(own_unit)}\s*$", "", text, flags=re.I)
     try:
         value = parse_decimal(text)
     except ValueError:
@@ -540,6 +546,7 @@ def build_document(
                 confidence=base_confidence,
                 warnings=warnings,
                 locator=line_locator,
+                unit=raw_line.get("uom"),
             )
             if parsed is not None:
                 values[name] = parsed

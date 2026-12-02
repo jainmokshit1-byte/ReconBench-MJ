@@ -103,7 +103,7 @@ if TYPE_CHECKING:
     from reconbench_app.ai.enqueue import AiHookEnqueuer
 
 _LOGGER = logging.getLogger(__name__)
-PARSER_VERSION = "phase4-parser-7"  # 7: native Tally exports (WI-IMP1, D95)
+PARSER_VERSION = "phase4-parser-8"  # 8: line unit words (KI-021); 7: native Tally (D95)
 _MAX_DISPLAY_NAME = 255
 _READ_CHUNK_BYTES = 64 * 1024
 _CSV_MAPPING_FIELDS = frozenset(
