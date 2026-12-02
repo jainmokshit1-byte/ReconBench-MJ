@@ -103,8 +103,8 @@ if TYPE_CHECKING:
     from reconbench_app.ai.enqueue import AiHookEnqueuer
 
 _LOGGER = logging.getLogger(__name__)
-# 9: duplicate copy page (KI-022); 8: line unit words (KI-021); 7: native Tally (D95)
-PARSER_VERSION = "phase4-parser-9"
+# 10: junk item rows + merged totals tail; 9: duplicate copy page (KI-022); 8: units (KI-021)
+PARSER_VERSION = "phase4-parser-10"
 _MAX_DISPLAY_NAME = 255
 _READ_CHUNK_BYTES = 64 * 1024
 _CSV_MAPPING_FIELDS = frozenset(

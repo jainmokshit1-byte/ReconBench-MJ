@@ -41,6 +41,12 @@ from reconbench_core.extraction.copy_pages import CopyLine, copy_pages
 from reconbench_core.extraction.date_window import date_in_window
 from reconbench_core.extraction.extract import accept_date, accept_doc_no, accept_po
 from reconbench_core.extraction.handwritten_refs import typed_refs
+from reconbench_core.extraction.junk_rows import (
+    BANK_TEXT,
+    JunkLine,
+    junk_rows,
+    strip_totals_tail,
+)
 from reconbench_core.extraction.verify import (
     MIN_TOTALS_SCORE,
     DocumentNumbers,
@@ -197,10 +203,6 @@ _MAX_UOM = 20
 _LINE_CONTENT = frozenset(
     {"description", "amount", "quantity", "received_qty", "accepted_qty", "rejected_qty"}
 )
-# A bank/payment block or a totals row read as an item line (no quantity, no rate).
-_BANK_TEXT = re.compile(
-    r"\b(BANK|IFSC|A\s*/?\s*C\s*NO|ACCOUNT\s*(?:NO|NUMBER)|BRANCH|UPI|SWIFT)\b", re.IGNORECASE
-)
 _FOOTER_START = re.compile(
     r"^\s*(ROUND\s*OFF|ROUNDED\s*OFF|GROSS\s+TOTAL|GRAND\s+TOTAL|SUB\s*TOTAL|TOTAL|"
     r"TAXABLE\s+VALUE|AMOUNT\s+IN\s+WORDS|AMOUNT\s+CHARGEABLE)\b",
@@ -208,15 +210,6 @@ _FOOTER_START = re.compile(
 )
 _FOOTER_AMOUNT_FIELDS = frozenset(
     {"taxable_total", "cgst_total", "sgst_total", "igst_total", "round_off", "grand_total"}
-)
-# A totals phrase after the item's own words; the tail must be only totals words, brackets
-# and numbers (an item name such as "Total Station Kit" is never cut).
-_TOTALS_TAIL = re.compile(
-    r"\s+(?=(?:ROUND\s*OFF|ROUNDED\s*OFF|GROSS\s+TOTAL|GRAND\s+TOTAL|TOTAL|AMOUNT\s+IN\s+WORDS)\b)",
-    re.IGNORECASE,
-)
-_TOTALS_WORDS = frozenset(
-    {"ROUND", "ROUNDED", "OFF", "ROUNDOFF", "GROSS", "GRAND", "SUB", "TOTAL", "TAXABLE", "VALUE"}
 )
 _NUMBER_TOKEN = re.compile(r"\(?-?[\d,]*\.?\d+\)?")
 _CURRENCY_WORDS = re.compile(r"(?i)(?:₹|\bRs\.?|\bINR\b|/-|\bonly\b|\bDr\.?|\bCr\.?)")
@@ -489,23 +482,6 @@ def normalize_field(kind: FieldKind, text: str) -> Value | None:
     return facts.normalized if facts.is_valid else None
 
 
-def _strip_totals_tail(text: str) -> str | None:
-    """The description without a trailing totals phrase, or None when nothing is cut."""
-    for match in _TOTALS_TAIL.finditer(text):
-        head, tail = text[: match.start()].rstrip(), text[match.end() :]
-        if not head:
-            continue
-        if re.match(r"(?i)amount\s+in\s+words\b", tail):
-            return head
-        words = re.findall(r"[A-Za-z]+|\d+(?:[.,]\d+)*", tail)
-        if all(
-            word.upper() in _TOTALS_WORDS or word[0].isdigit() or word.upper() == "P"
-            for word in words
-        ):
-            return head
-    return None
-
-
 def _is_footer_line(
     description: object, values: Mapping[str, Any], header_totals: set[Decimal]
 ) -> bool:
@@ -518,7 +494,7 @@ def _is_footer_line(
     if _FOOTER_START.match(description):
         return amount is None or amount in header_totals
     # Bank words can sit in an item name ("power bank"): only a line with no amount at all.
-    return amount is None and _BANK_TEXT.search(description) is not None
+    return amount is None and BANK_TEXT.search(description) is not None
 
 
 def _cell_value(kind: CellKind, text: str) -> Value | None:
@@ -990,7 +966,7 @@ def check_reading(
             continue
         description = values.get("description")
         if isinstance(description, str):
-            stripped = _strip_totals_tail(description)
+            stripped = strip_totals_tail(description)
             if stripped is not None:
                 dropped["footer_text_stripped"] += 1
                 cells = [
@@ -1040,6 +1016,7 @@ def check_reading(
             continue
         unreadable.append(AcceptedUnreadable(missing.name, missing.page, box))
 
+    lines = _drop_junk_rows(fields, lines, dropped)
     lines = _drop_copy_page_lines(candidates, lines, dropped)
 
     fields, lines, failed = _standalone_checks(fields, lines, as_of)
@@ -1066,6 +1043,51 @@ def check_reading(
         unreadable=tuple(unreadable),
         check_failed=MappingProxyType(dict(failed)),
     )
+
+
+def _drop_junk_rows(
+    fields: Sequence[AcceptedField], lines: Sequence[AcceptedLine], dropped: Counter[str]
+) -> list[AcceptedLine]:
+    """Leave out a group/subtotal row and a bank-account row that is not an item.
+
+    The decision is :func:`reconbench_core.extraction.junk_rows.junk_rows`. Counted as
+    ``junk_subtotal_row`` and ``junk_bank_row``."""
+
+    def number(line: AcceptedLine, name: str) -> Decimal | None:
+        value = line.value(name)
+        return value if isinstance(value, Decimal) else None
+
+    def header(*names: str) -> list[Decimal]:
+        return [
+            entry.value
+            for entry in fields
+            if entry.name in names and isinstance(entry.value, Decimal)
+        ]
+
+    taxes = header("cgst_total", "sgst_total", "igst_total")
+    junk = junk_rows(
+        [
+            JunkLine(
+                number(line, "quantity"),
+                number(line, "rate"),
+                number(line, "amount"),
+                None if (hsn := line.value("hsn_sac")) is None else str(hsn),
+                None if (text := line.value("description")) is None else str(text),
+            )
+            for line in lines
+        ],
+        taxable=header("taxable_total"),
+        tax_amounts=taxes,
+        tax_totals=[sum(taxes, Decimal("0"))] if taxes else [],
+        round_off=header("round_off"),
+        grand=header("grand_total"),
+    )
+    if not junk:
+        return list(lines)
+    for kind in junk.values():
+        dropped[f"junk_{kind}_row"] += 1
+    kept = [line for position, line in enumerate(lines) if position not in junk]
+    return [replace(line, index=position) for position, line in enumerate(kept, start=1)]
 
 
 _COPY_IDENTITY = ("doc_no", "doc_date", "grand_total")

@@ -31,6 +31,12 @@ from reconbench_core.extraction.header import (
     norm,
     values_for,
 )
+from reconbench_core.extraction.junk_rows import (
+    JunkLine,
+    closes,
+    junk_rows,
+    strip_totals_tail,
+)
 from reconbench_core.extraction.layout import (
     DocumentLayout,
     PageLayout,
@@ -1016,6 +1022,40 @@ def _copy_pages_of(
     )
 
 
+def _junk_rows_of(
+    tables: TableResult,
+    lines: Sequence[LineNumbers],
+    summary: Mapping[str, Sequence[tuple[Decimal, Candidate | None]]],
+) -> dict[int, str]:
+    """Item rows that are a group/subtotal row or a bank-account row, not goods.
+
+    The decision is :func:`reconbench_core.extraction.junk_rows.junk_rows`. The summary
+    values are candidates (several per name); a tax or round-off candidate also counts
+    with its sign dropped."""
+
+    def values(name: str) -> list[Decimal]:
+        return [value for value, _c in summary[name]]
+
+    cgst, sgst, igst = values("cgst"), values("sgst"), values("igst")
+    return junk_rows(
+        [
+            JunkLine(
+                numbers.quantity.value,
+                numbers.rate.value,
+                numbers.amount.value,
+                None if item.hsn is None else item.hsn.value,
+                " ".join(item.description_rows).strip() or None,
+            )
+            for item, numbers in zip(tables.items, lines, strict=True)
+        ],
+        taxable=values("taxable"),
+        tax_amounts=[*cgst, *sgst, *igst],
+        tax_totals=[*igst, *(c + s for c in cgst for s in sgst)],
+        round_off=[abs(value) for value in values("round_off")],
+        grand=values("grand"),
+    )
+
+
 def extract_document(
     layout: DocumentLayout,
     *,
@@ -1182,6 +1222,21 @@ def extract_document(
             )
         )
 
+    junk = _junk_rows_of(tables, lines, summary)
+    if junk:
+        keep = [index for index in range(len(tables.items)) if index not in junk]
+        tables.items = [tables.items[index] for index in keep]
+        lines = [lines[index] for index in keep]
+        warnings.append(
+            ParseWarning(
+                code="JUNK_ROW_LEFT_OUT",
+                message=(
+                    f"{len(junk)} row(s) of the item table were left out: a group or subtotal "
+                    "row, or a bank-account row, not an item."
+                ),
+            )
+        )
+
     def first_num(name: str) -> Num:
         values = summary[name]
         return Num(values[0][0] if values else None)
@@ -1234,6 +1289,9 @@ def extract_document(
         raw: dict[str, str] = {}
         line_check: dict[str, FieldCheck] = {}
         description = " ".join(item.description_rows).strip()
+        if description and closes(numbers.quantity.value, numbers.rate.value, numbers.amount.value):
+            # A totals phrase merged into a priced item's text ("... Round Off(P) Gross Total").
+            description = strip_totals_tail(description) or description
         if description:
             raw["description"] = description
         if item.item_code:

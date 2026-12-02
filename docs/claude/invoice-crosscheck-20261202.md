@@ -27,5 +27,5 @@ session scratchpad).
 ## Actions
 1. Owner: upload the July POs and the service purchase PO/GRN series (7 invoices).
 2. Code: KI-021 Tally quantity parse (done, live 2 Dec); duplicate copy page (KI-022, done 2 Dec);
-   invoice junk rows (bank/round-off, group row); header totals; numbers rule with spread
+   invoice junk rows (KI-023, done 2 Dec); header totals; numbers rule with spread
    freight; zero-net rows.
