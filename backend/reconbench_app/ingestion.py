@@ -3066,17 +3066,24 @@ class IngestionService:
             )
             candidate_ids = set(connection.scalars(exact_query.distinct()).all())
             if not candidate_ids:
-                # Exact SHA + locator is stronger than a bounded perceptual
-                # match when earlier versions lack captured page hashes.
-                legacy_query = identity_query.where(
+                # Same file bytes, same position in the file and same page images are
+                # the same source document, even when a parser change moved the
+                # content fingerprint (a junk line left out). This is also stronger
+                # than a bounded perceptual match when earlier versions lack page
+                # hashes. A different file with the same content never matches here.
+                incoming_page_hashes = [
+                    item.value for item in sorted(page_hashes, key=lambda item: item.page)
+                ]
+                source_match_query = identity_query.where(
                     sa.or_(
                         identity_table.c.content_fingerprint.is_(None),
                         identity_table.c.page_hashes == [],
+                        identity_table.c.page_hashes == incoming_page_hashes,
                     ),
                     identity_table.c.source_sha256 == file_sha,
                     identity_table.c.source_locator == document.source_locator,
                 )
-                candidate_ids = set(connection.scalars(legacy_query.distinct()).all())
+                candidate_ids = set(connection.scalars(source_match_query.distinct()).all())
             if not candidate_ids:
                 fingerprint_rows = connection.execute(
                     identity_query.with_only_columns(
@@ -3138,6 +3145,11 @@ class IngestionService:
             )
             if candidates and all(row["withdrawn_at"] is not None for row in candidates):
                 existing = candidates[0]
+            elif not structured:
+                active = [row for row in candidates if row["withdrawn_at"] is None]
+                if len(active) == 1:
+                    # One live document among withdrawn ones: it is the document.
+                    existing = active[0]
         if (
             existing is None
             and structured
