@@ -37,6 +37,7 @@ from difflib import SequenceMatcher
 from types import MappingProxyType
 from typing import Any, Literal
 
+from reconbench_core.extraction.copy_pages import CopyLine, copy_pages
 from reconbench_core.extraction.date_window import date_in_window
 from reconbench_core.extraction.extract import accept_date, accept_doc_no, accept_po
 from reconbench_core.extraction.handwritten_refs import typed_refs
@@ -1039,6 +1040,8 @@ def check_reading(
             continue
         unreadable.append(AcceptedUnreadable(missing.name, missing.page, box))
 
+    lines = _drop_copy_page_lines(candidates, lines, dropped)
+
     fields, lines, failed = _standalone_checks(fields, lines, as_of)
     if resolved:
         fields = [
@@ -1063,6 +1066,65 @@ def check_reading(
         unreadable=tuple(unreadable),
         check_failed=MappingProxyType(dict(failed)),
     )
+
+
+_COPY_IDENTITY = ("doc_no", "doc_date", "grand_total")
+
+
+def _drop_copy_page_lines(
+    candidates: Sequence[AcceptedField],
+    lines: Sequence[AcceptedLine],
+    dropped: Counter[str],
+) -> list[AcceptedLine]:
+    """Leave out the lines of a page that is a printed duplicate copy of an earlier page
+    (the decision is :func:`reconbench_core.extraction.copy_pages.copy_pages`).
+
+    Identity comes from the pre-dedupe ``candidates`` (the accepted fields keep one
+    value per name). Counted as ``duplicate_copy_page`` (pages) and
+    ``duplicate_copy_line`` (lines)."""
+
+    def number(line: AcceptedLine, name: str) -> Decimal | None:
+        value = line.value(name)
+        return value if isinstance(value, Decimal) else None
+
+    identity: dict[int, dict[str, set[str]]] = {}
+    for entry in candidates:
+        if entry.name in _COPY_IDENTITY:
+            identity.setdefault(entry.page, {}).setdefault(entry.name, set()).add(
+                _fold_value(entry.value)
+            )
+    copy_lines = [
+        CopyLine(
+            line.page,
+            number(line, "quantity"),
+            number(line, "rate"),
+            number(line, "amount"),
+            None if (hsn := line.value("hsn_sac")) is None else str(hsn),
+            None if (text := line.value("description")) is None else str(text),
+        )
+        for line in lines
+    ]
+    skipped = copy_pages(
+        copy_lines,
+        {
+            page: {name: frozenset(values) for name, values in found.items()}
+            for page, found in identity.items()
+        },
+        taxable=[
+            e.value
+            for e in candidates
+            if e.name == "taxable_total" and isinstance(e.value, Decimal)
+        ],
+        grand=[
+            e.value for e in candidates if e.name == "grand_total" and isinstance(e.value, Decimal)
+        ],
+    )
+    if not skipped:
+        return list(lines)
+    dropped["duplicate_copy_page"] += len(skipped)
+    kept = [line for line in lines if line.page not in skipped]
+    dropped["duplicate_copy_line"] += len(lines) - len(kept)
+    return [replace(line, index=position) for position, line in enumerate(kept, start=1)]
 
 
 def _fold_value(value: object) -> str:

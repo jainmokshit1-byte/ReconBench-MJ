@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
+from reconbench_core.extraction.copy_pages import CopyLine, copy_pages
 from reconbench_core.extraction.header import (
     Candidate,
     aligned_below,
@@ -967,6 +968,54 @@ def _rupee_glyph(pages: Sequence[PageLayout]) -> bool:
     return sum(1 for page in pages for word in page.words if _RUPEE_TOKEN.match(word.text)) >= 2
 
 
+def _copy_pages_of(
+    layout: DocumentLayout,
+    ctx: _Context,
+    rows: dict[int, tuple[TextLine, ...]],
+    tables: TableResult,
+    lines: Sequence[LineNumbers],
+    summary: Mapping[str, Sequence[tuple[Decimal, Candidate | None]]],
+    doc_type: DocType,
+) -> set[int]:
+    """Pages whose item rows repeat an earlier page of this document (a printed copy).
+
+    The decision is :func:`reconbench_core.extraction.copy_pages.copy_pages`. A page's
+    identity is its own document number (look-alike folded) and, where printed, its
+    document date; a page whose number was not read never counts as a copy."""
+
+    if len({item.page for item in tables.items}) < 2:
+        return set()
+    own = {page.number: page for page in layout.pages}
+    identity: dict[int, dict[str, frozenset[str]]] = {}
+    for page in ctx.pages:
+        found: dict[str, frozenset[str]] = {}
+        number = page_document_number(own[page.number], doc_type)
+        if number:
+            found["doc_no"] = frozenset({number})
+        single = _Context([page], rows, ctx.height)
+        date_hit = _first(single, _DATE_LABELS, accept_date, exclude=_DATE_EXCLUDE, max_join=3)
+        if date_hit is not None:
+            found["doc_date"] = frozenset({date_hit.value.isoformat()})
+        identity[page.number] = found
+    copy_lines = [
+        CopyLine(
+            item.page,
+            numbers.quantity.value,
+            numbers.rate.value,
+            numbers.amount.value,
+            None if item.hsn is None else item.hsn.value,
+            " ".join(item.description_rows).strip() or None,
+        )
+        for item, numbers in zip(tables.items, lines, strict=True)
+    ]
+    return copy_pages(
+        copy_lines,
+        identity,
+        taxable={value for value, _c in summary["taxable"]},
+        grand={value for value, _c in summary["grand"]},
+    )
+
+
 def extract_document(
     layout: DocumentLayout,
     *,
@@ -1117,6 +1166,21 @@ def extract_document(
     debit = doc_type in {DocType.PO, DocType.GRN} and _debit_amounts(tables.items)
     lines = [solve_line(_line_numbers(item, debit)) for item in tables.items]
     summary = _summary_candidates(ctx, tables)
+    copies = _copy_pages_of(layout, ctx, rows, tables, lines, summary, doc_type)
+    if copies:
+        keep = [index for index, item in enumerate(tables.items) if item.page not in copies]
+        tables.items = [tables.items[index] for index in keep]
+        lines = [lines[index] for index in keep]
+        warnings.append(
+            ParseWarning(
+                code="DUPLICATE_COPY_PAGE",
+                message=(
+                    "Page(s) "
+                    + ", ".join(str(page) for page in sorted(copies))
+                    + " repeat an earlier page of the same document; their lines were left out."
+                ),
+            )
+        )
 
     def first_num(name: str) -> Num:
         values = summary[name]
