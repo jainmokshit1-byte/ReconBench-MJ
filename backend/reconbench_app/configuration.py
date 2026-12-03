@@ -144,6 +144,10 @@ class PoliciesBody(_ConfigModel):
     # D-023: descriptive AI values no payment check depends on (vendor name when GSTIN and PO
     # vendor agree, aligned-line description/uom/hsn_sac/item_code) stop holding an invoice.
     descriptive_ai_values: Literal["off", "on"] = "off"
+    # D-024 A: single AI values the PO, GRN and the invoice's own arithmetic prove (quantity,
+    # rate, amount, totals, taxes, supplier GSTIN, printed PO number, invoice number and date)
+    # need no person and no OCR second reading.
+    ai_proof_without_ocr: Literal["off", "on"] = "off"
 
 
 class SynonymsBody(_ConfigModel):

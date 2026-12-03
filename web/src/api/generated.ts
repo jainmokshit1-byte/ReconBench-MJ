@@ -2671,6 +2671,12 @@ export interface components {
         /** PoliciesBody */
         PoliciesBody: {
             /**
+             * Ai Proof Without Ocr
+             * @default off
+             * @enum {string}
+             */
+            ai_proof_without_ocr: "off" | "on";
+            /**
              * Date Order Level
              * @enum {string}
              */

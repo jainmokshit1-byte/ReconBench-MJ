@@ -85,6 +85,10 @@ class ReconciliationConfig(FrozenModel):
     # D-023: "on" sets aside a few descriptive AI values (vendor name, aligned-line description,
     # uom, hsn_sac, item_code) that no payment check depends on.
     descriptive_ai_values: Literal["off", "on"] = "off"
+    # D-024 part A: "on" lets the PO, the GRN and the invoice's own arithmetic prove single AI
+    # values (line quantity/rate/amount, totals, taxes, supplier GSTIN, printed PO number,
+    # invoice number and date) so they stop asking for a person or an OCR second reading.
+    ai_proof_without_ocr: Literal["off", "on"] = "off"
     date_order_level: Literal["fail", "warn"] = "fail"
     tax_rates: tuple[DecimalValue, ...] = (
         Decimal("5"),

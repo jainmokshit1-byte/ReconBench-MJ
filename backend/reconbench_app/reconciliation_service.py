@@ -235,6 +235,9 @@ def reconciliation_config(
         descriptive_ai_values=cast(
             Literal["off", "on"], str(policies.get("descriptive_ai_values", "off"))
         ),
+        ai_proof_without_ocr=cast(
+            Literal["off", "on"], str(policies.get("ai_proof_without_ocr", "off"))
+        ),
         tax_rates=tuple(sorted(tax_rates)) or ReconciliationConfig().tax_rates,
         buyer_entities=buyer_entities,
         alignment=alignment,

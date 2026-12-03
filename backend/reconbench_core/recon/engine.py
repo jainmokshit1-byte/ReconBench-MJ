@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -23,7 +24,11 @@ from reconbench_core.normalize import (
 from reconbench_core.normalize.trust import (
     checked_by_a_person as _checked_by_a_person,
 )
-from reconbench_core.normalize.trust import lookalike_key
+from reconbench_core.normalize.trust import (
+    has_lookalike,
+    lookalike_key,
+    untrusted_proof_fields,
+)
 from reconbench_core.normalize.trust import read_by_ai as _read_by_ai
 from reconbench_core.recon.registry import check_definition, rules_hash
 from reconbench_core.recon.types import (
@@ -167,28 +172,34 @@ def _field_values(document: Document) -> tuple[tuple[str, FieldValue[object]], .
     return tuple(values)
 
 
-def _gate_confidence(document: Document) -> Decimal | None:
+def _gate_confidence(document: Document, proved: Iterable[str] = frozenset()) -> Decimal | None:
     """The extraction gate's confidence: ``Document.confidence`` with a person's work counted.
 
     A value a person checked counts as certain. A corrected value has no confidence of
     its own, so an invoice whose vendor or lines a person typed in stayed at 0 for ever
-    (F2, PD-2b).
+    (F2, PD-2b). A value the PO, GRN and arithmetic proved (D-024 A, ``proved`` names as
+    ``_field_values``) counts as certain too.
     """
 
-    def certain(field: object) -> object:
-        if isinstance(field, FieldValue) and _checked_by_a_person(field):
+    proved_names = frozenset(proved)
+
+    def certain(field: object, name: str) -> object:
+        if isinstance(field, FieldValue) and (_checked_by_a_person(field) or name in proved_names):
             return field.model_copy(update={"confidence": Decimal("1")})
         return field
 
     header = document.header.model_copy(
         update={
-            name: certain(getattr(document.header, name))
+            name: certain(getattr(document.header, name), name)
             for name in type(document.header).model_fields
         }
     )
     lines = tuple(
         line.model_copy(
-            update={name: certain(getattr(line, name)) for name in type(line).model_fields}
+            update={
+                name: certain(getattr(line, name), f"line {line.line_no} {name}")
+                for name in type(line).model_fields
+            }
         )
         for line in document.lines
     )
@@ -298,16 +309,26 @@ def _reading_confirmed(
     value: FieldValue[object] | None,
     cross: dict[str, str],
     gate: Decimal,
+    proved: Mapping[str, str] | None = None,
 ) -> bool:
     """The value does not rest on one unchecked reading: a person checked it, a second
-    reader read the same text, or the rules read it above the gate."""
+    reader read the same text, or the rules read it above the gate.
+
+    ``proved`` is ``None`` with the policy ``ai_proof_without_ocr`` off. When on (D-024 A3),
+    a proved value is confirmed, and a value the AI left out and the OCR kept
+    (``ocr_kept``) is no longer confirmed by the OCR confidence alone (A3.4).
+    """
 
     if value is None or value.value in (None, "", ()):
         return False
     if _checked_by_a_person(value):
         return True
+    if proved is not None and name in proved:
+        return True
     if _read_by_ai(value):
         return cross.get(name) == "agree"
+    if proved is not None and cross.get(name) == "ocr_kept":
+        return False
     return value.confidence is not None and value.confidence >= gate
 
 
@@ -320,7 +341,9 @@ def _header_sum_closes(numbers: dict[str, Decimal]) -> bool:
     return abs(sum(parts, _ZERO) - total) <= _PROOF_ROUNDING
 
 
-def _settled_by_arithmetic(document: Document, gate: Decimal) -> frozenset[str]:
+def _settled_by_arithmetic(
+    document: Document, gate: Decimal, proved: Mapping[str, str] | None = None
+) -> frozenset[str]:
     """Numbers the two readers disagree on that the invoice's own arithmetic settles.
 
     A number is settled when the sum it stands in (quantity x rate = amount, or taxable
@@ -372,7 +395,7 @@ def _settled_by_arithmetic(document: Document, gate: Decimal) -> frozenset[str]:
         [name] = disputed
         others = [other for other in names if other != name and read[other] is not None]
         if read[name] is None or not all(
-            _reading_confirmed(other, values.get(other), cross, gate) for other in others
+            _reading_confirmed(other, values.get(other), cross, gate, proved) for other in others
         ):
             continue
         numbers = {key: _ZERO if number is None else number for key, number in read.items()}
@@ -387,8 +410,14 @@ def _proof_gaps(
     header_checks: list[CheckResult],
     documents: dict[UUID, ReconciliationDocument],
     config: ReconciliationConfig,
+    proved: Mapping[str, str] | None = None,
+    untrusted: Mapping[UUID, tuple[str, ...]] | None = None,
 ) -> tuple[str, ...]:
     """Why the invoice's reading is NOT proved by its PO, GRN and own arithmetic.
+
+    ``proved`` and ``untrusted`` are set only with the policy ``ai_proof_without_ocr`` on
+    (D-024 A3): proved values count as confirmed, a reader disagreement on one is no gap,
+    and a PO or GRN is judged by its untrusted proof fields instead of ``needs_verification``.
 
     Empty only when every leg holds (D-013); one gap leaves the case exactly as it was.
     The legs are positive evidence, never the absence of a failure: a check that did
@@ -411,9 +440,11 @@ def _proof_gaps(
     values = dict(_field_values(document))
     gate = config.extraction_gate
     # A disagreed number that only closes the invoice's own sum as read is settled by it.
-    settled = _settled_by_arithmetic(document, gate)
+    settled = _settled_by_arithmetic(document, gate, proved)
     for name in _PROOF_ANCHORS:
-        if name not in settled and not _reading_confirmed(name, values.get(name), cross, gate):
+        if name not in settled and not _reading_confirmed(
+            name, values.get(name), cross, gate, proved
+        ):
             gaps.append(f"{name} rests on one unchecked reading")
     # 3. No payment value on which the two readers still disagree.
     for name, value in values.items():
@@ -423,6 +454,7 @@ def _proof_gaps(
         if (
             is_payment_value
             and name not in settled
+            and not (proved is not None and name in proved)
             and cross.get(name) == "disagree"
             and not _checked_by_a_person(value)
         ):
@@ -443,7 +475,7 @@ def _proof_gaps(
     printed_refs = {
         canonicalize_document_number(str(ref)) for ref in (_value(header.po_refs) or ())
     }
-    refs_confirmed = _reading_confirmed("po_refs", values.get("po_refs"), cross, gate)
+    refs_confirmed = _reading_confirmed("po_refs", values.get("po_refs"), cross, gate, proved)
     if not invoice_works:
         gaps.append("no lines")
     for work in sorted(invoice_works, key=lambda item: item.line.line_no):
@@ -468,10 +500,14 @@ def _proof_gaps(
             gaps.append(f"{line} PO has another supplier GSTIN")
         # The PO and GRN are the independent source: they must not need a check themselves.
         sources = (work.po, *(documents[grn_id] for grn_id in sorted(work.grn_ids, key=str)))
-        if any(
-            source.document.needs_verification or _unverified_ai_values(source.document)
-            for source in sources
-        ):
+        if untrusted is not None:
+            source_needs_check = any(untrusted.get(source.document_id) for source in sources)
+        else:
+            source_needs_check = any(
+                source.document.needs_verification or _unverified_ai_values(source.document)
+                for source in sources
+            )
+        if source_needs_check:
             gaps.append(f"{line} PO or GRN itself needs a check")
         quantity = _line_qty(work.line)
         amount = _line_amount(work.line)
@@ -498,6 +534,430 @@ def _proof_gaps(
             ):
                 gaps.append(f"{line} PO number is not a printed reference both readers read")
     return tuple(gaps)
+
+
+# D-024 part A (policy ``ai_proof_without_ocr``, default off): single AI values the PO, the GRN
+# and the invoice's own arithmetic prove, one by one, without a person and without the OCR
+# agreeing. The proof is derived on every run from current data and never written back.
+_TAX_CHECKS = ("s6.tax_type", "s6.tax_slab", "s6.tax_rate_diff", "s6.computed_tax")
+_HAND_KINDS = frozenset({"handwritten", "stamp"})
+
+
+def _source_untrusted(
+    invoice_works: list[_LineWork],
+    documents: dict[UUID, ReconciliationDocument],
+    config: ReconciliationConfig,
+) -> dict[UUID, tuple[str, ...]]:
+    """T1 for every PO and GRN the invoice's lines use: the proof values that cannot be trusted.
+
+    A PO is judged on the PO lines the invoice lines align to; a GRN on its lines that align
+    to those PO lines. An empty tuple means the source can serve as an independent proof.
+    """
+
+    po_lines: dict[UUID, set[int]] = {}
+    grn_pairs: dict[tuple[UUID, UUID], set[int]] = {}
+    for work in invoice_works:
+        if work.po is None:
+            continue
+        used = po_lines.setdefault(work.po.document_id, set())
+        if work.po_line is not None:
+            used.add(work.po_line.line_no)
+        for grn_id in work.grn_ids:
+            pair = grn_pairs.setdefault((grn_id, work.po.document_id), set())
+            if work.po_line is not None:
+                pair.add(work.po_line.line_no)
+    found: dict[UUID, tuple[str, ...]] = {
+        po_id: untrusted_proof_fields(documents[po_id].document, role="po", used_line_nos=numbers)
+        for po_id, numbers in po_lines.items()
+    }
+    grn_used: dict[UUID, set[int]] = {}
+    for (grn_id, po_id), numbers in sorted(grn_pairs.items(), key=lambda item: str(item[0])):
+        used_lines = grn_used.setdefault(grn_id, set())
+        for match in align_lines(
+            documents[grn_id].document.lines, documents[po_id].document.lines, config.alignment
+        ):
+            if match.po_line_no in numbers and match.state in {
+                AlignmentState.ALIGNED,
+                AlignmentState.UNSURE,
+            }:
+                used_lines.add(match.invoice_line_no)
+    for grn_id, numbers in grn_used.items():
+        found[grn_id] = untrusted_proof_fields(
+            documents[grn_id].document, role="grn", used_line_nos=numbers
+        )
+    return found
+
+
+@dataclass(frozen=True)
+class _HandMark:
+    page: int | None
+    box: tuple[int, int, int, int] | None  # ymin, xmin, ymax, xmax on the 0-1000 page scale
+    text: str
+    looks_like: str
+
+
+def _hand_marks(document: Document) -> tuple[_HandMark, ...]:
+    """The handwritten and stamped marks the AI reading found on the pages (annotations)."""
+
+    vision = document.header.extras.get("vision")
+    raw = vision.get("annotations") if isinstance(vision, dict) else None
+    marks: list[_HandMark] = []
+    for item in raw if isinstance(raw, list) else ():
+        if not isinstance(item, dict) or item.get("kind") not in _HAND_KINDS:
+            continue
+        box = item.get("box")
+        parsed = (
+            (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
+            if isinstance(box, (list, tuple))
+            and len(box) == 4
+            and all(isinstance(side, int) and not isinstance(side, bool) for side in box)
+            else None
+        )
+        page = item.get("page")
+        marks.append(
+            _HandMark(
+                page if isinstance(page, int) else None,
+                parsed,
+                str(item.get("text") or ""),
+                str(item.get("looks_like") or ""),
+            )
+        )
+    return tuple(marks)
+
+
+def _on_hand_mark(document: Document, value: FieldValue[object] | None, texts: list[str]) -> bool:
+    """The value may have been read from handwriting or a stamp, not from print.
+
+    An AI value that carries its page and box is judged by that place alone: a box on a
+    handwritten mark is handwritten, a box elsewhere is print, even when the same number is
+    also written by hand elsewhere. Without a place (rules reading, or no box), the value
+    counts as handwritten when a handwritten mark spells the same text.
+    """
+
+    marks = _hand_marks(document)
+    if not marks or value is None:
+        return False
+    evidence = value.evidence
+    if _read_by_ai(value) and evidence.page is not None and evidence.bbox is not None:
+        x0, y0, x1, y1 = (Decimal(str(side)) for side in evidence.bbox)
+        return any(
+            mark.page == evidence.page
+            and (
+                mark.box is None
+                or (
+                    min(y1, Decimal(mark.box[2])) > max(y0, Decimal(mark.box[0]))
+                    and min(x1, Decimal(mark.box[3])) > max(x0, Decimal(mark.box[1]))
+                )
+            )
+            for mark in marks
+        )
+    names = {canonicalize_document_number(text) for text in texts} - {""}
+    return any(name in canonicalize_document_number(mark.text) for mark in marks for name in names)
+
+
+def _check_ids(checks: Iterable[CheckResult], outcome: CheckOutcome | None = None) -> set[str]:
+    return {item.check_id for item in checks if outcome is None or item.result is outcome}
+
+
+def _tax_total_proved(
+    invoice_works: list[_LineWork],
+    header_checks: list[CheckResult],
+    config: ReconciliationConfig,
+    taxable: Decimal,
+    taxes: dict[str, Decimal],
+    supplier_gstin: str,
+) -> bool:
+    """The header taxes follow from the proved taxable value, as the GST type and slab say.
+
+    The supplier state comes from the proved supplier GSTIN and the buyer state from the
+    workspace's own GSTINs, never from a value only the AI read. The tax is either one
+    configured slab of the taxable value (every line rate read is that slab), or the
+    per-line rates of every goods line all close it (``s6.computed_tax``).
+    """
+
+    every_check = [*header_checks, *(check for work in invoice_works for check in work.checks)]
+    if any(
+        check.check_id in _TAX_CHECKS and check.result is not CheckOutcome.PASS
+        for check in every_check
+    ):
+        return False
+    buyer_states = {_gst_state(item) for item in config.buyer_entities}
+    supplier_state = _gst_state(supplier_gstin)
+    if supplier_state is None or len(buyer_states) != 1 or None in buyer_states:
+        return False
+    same_state = supplier_state in buyer_states
+    if same_state and taxes.get("igst", _ZERO) != _ZERO:
+        return False
+    if not same_state and (taxes.get("cgst", _ZERO) != _ZERO or taxes.get("sgst", _ZERO) != _ZERO):
+        return False
+    total_tax = sum(taxes.values(), _ZERO)
+    split = [taxes[name] for name in ("cgst", "sgst") if name in taxes]
+    if len(split) == 2 and abs(split[0] - split[1]) > _PROOF_ROUNDING:
+        return False
+    goods = [
+        work
+        for work in invoice_works
+        if (_line_amount(work.line) or _ZERO) != _ZERO
+        and _value(work.line.line_type) is not LineType.CHARGE
+    ]
+    line_rates = [_line_tax_rate(work.line) for work in goods]
+    for slab in config.tax_rates:
+        if abs(total_tax - taxable * slab / _HUNDRED) <= _PROOF_ROUNDING and all(
+            rate is None or rate == slab for rate in line_rates
+        ):
+            return True
+    computed = [
+        check
+        for check in header_checks
+        if check.check_id == "s6.computed_tax" and check.result is CheckOutcome.PASS
+    ]
+    return bool(
+        goods
+        and computed
+        and all(rate is not None and rate in config.tax_rates for rate in line_rates)
+        and all(
+            check.variance is not None
+            and abs(check.variance) <= _PROOF_ROUNDING * max(1, len(goods))
+            for check in computed
+        )
+    )
+
+
+def _proved_values(
+    invoice: ReconciliationDocument,
+    invoice_works: list[_LineWork],
+    header_checks: list[CheckResult],
+    documents: dict[UUID, ReconciliationDocument],
+    snapshot: ReconciliationSnapshot,
+    config: ReconciliationConfig,
+    run_date: date,
+    untrusted: Mapping[UUID, tuple[str, ...]],
+    duplicates: frozenset[UUID],
+) -> dict[str, str]:
+    """D-024 A1/A2: the values of one invoice the PO, the GRN and its arithmetic prove.
+
+    Returns ``{value name (as _field_values): reason}``, no values. Nothing is proved when
+    a PO or GRN used has an untrusted proof field (T1), the file is unreadable, or the page
+    split is not accepted. Every proof is positive evidence: a check that did not run proves
+    nothing, and the rounding allowance is the fixed Rs 1 of the verify-by-match proof,
+    never a workspace tolerance.
+    """
+
+    document = invoice.document
+    header = document.header
+    if not isinstance(header, InvoiceHeader):
+        return {}
+    if split_unconfirmed(document) or ReasonCode.NO_TEXT_LAYER in document.reason_codes:
+        return {}
+    if invoice.document_id in snapshot.rejected_invoice_ids:
+        return {}
+    linked = [work for work in invoice_works if work.po is not None]
+    if not linked or any(untrusted.values()):
+        return {}
+    proved: dict[str, str] = {}
+    passed = _check_ids(header_checks, CheckOutcome.PASS)
+    cross = _cross_checks(document)
+    values = dict(_field_values(document))
+    pos = {work.po.document_id: work.po for work in linked if work.po is not None}
+
+    # Lines. Quantity, rate and amount of a line aligned to a PO line.
+    for work in sorted(invoice_works, key=lambda item: item.line.line_no):
+        line, label = work.line, f"line {work.line.line_no}"
+        if (
+            work.po is None
+            or work.po_line is None
+            or work.alignment is None
+            or work.alignment.state is not AlignmentState.ALIGNED
+            or _value(line.line_type) is LineType.CHARGE
+        ):
+            continue
+        quantity = _line_qty(line)
+        if quantity is None or quantity <= _ZERO or work.eligible != quantity:
+            continue
+        rate, po_rate = _field_decimal(line, "rate"), _field_decimal(work.po_line, "rate")
+        amount = _field_decimal(line, "amount")
+        # ``eligible`` is capped by the invoice quantity, so a quantity read too low is always
+        # within what was ordered and received. Two printed numbers must tie: quantity x PO
+        # rate = the printed amount, so one misread breaks it. A discount (a percent or a
+        # column) or freight on the line is not proved here: the line keeps its click even
+        # when KI-025 closes it through a percent.
+        if (
+            amount is None
+            or po_rate is None
+            or _field_decimal(line, "discount") not in (None, _ZERO)
+            or _line_freight(line) is not None
+            or abs(quantity * po_rate - amount) > _PROOF_ROUNDING
+        ):
+            continue
+        proved[f"{label} quantity"] = (
+            "the line is aligned to a PO line, its quantity is within what the PO ordered and "
+            "the GRN accepted, and quantity x PO rate equals the printed amount"
+        )
+        unit_rate = [check for check in work.checks if check.check_id == "s5.unit_rate"]
+        if (
+            rate is not None
+            and unit_rate
+            and all(check.result is CheckOutcome.PASS for check in unit_rate)
+            and abs(rate - po_rate) * quantity <= _PROOF_ROUNDING
+        ):
+            proved[f"{label} rate"] = "the rate equals the PO rate"
+            if abs(quantity * rate - amount) <= _PROOF_ROUNDING:
+                proved[f"{label} amount"] = "quantity x PO rate equals the amount, no discount"
+
+    # Supplier GSTIN: valid, one vendor, the same GSTIN on every linked PO.
+    gstin = _text(_value(header.vendor_gstin))
+    gstin_result = validate_gstin(gstin) if gstin else None
+    if (
+        gstin is not None
+        and gstin_result is not None
+        and gstin_result.is_valid
+        and invoice.vendor_id is not None
+        and all(po.vendor_id == invoice.vendor_id for po in pos.values())
+        and all(
+            (po_gstin := _text(_value(po.document.header.vendor_gstin))) is not None
+            and validate_gstin(po_gstin).normalized == gstin_result.normalized
+            for po in pos.values()
+        )
+    ):
+        proved["vendor_gstin"] = "valid GSTIN, the same as every linked PO's, one vendor"
+
+    # Taxable total: every line amount proved and their sum closes it.
+    taxable = _taxable(document)
+    line_sum = _ZERO
+    lines_proved = bool(invoice_works)
+    for work in invoice_works:
+        amount = _line_amount(work.line)
+        if amount is None:
+            lines_proved = False
+        elif amount != _ZERO:
+            line_sum += amount
+            lines_proved = lines_proved and f"line {work.line.line_no} amount" in proved
+    if (
+        taxable is not None
+        and lines_proved
+        and "s5.taxable_sum" in passed
+        and abs(taxable - line_sum) <= _PROOF_ROUNDING
+    ):
+        proved["taxable_total"] = "every line amount is proved and their sum equals it"
+
+    # Taxes, round-off, grand total.
+    taxes = {
+        name: read
+        for name in ("cgst", "sgst", "igst")
+        if (read := _decimal(_value(getattr(header, name)))) is not None
+    }
+    round_off = _decimal(_value(header.round_off))
+    total = _grand_total(document)
+    sum_closes = (
+        taxable is not None
+        and total is not None
+        and abs(taxable + sum(taxes.values(), _ZERO) + (round_off or _ZERO) - total)
+        <= _PROOF_ROUNDING
+    )
+    if (
+        taxable is not None
+        and taxes
+        and "taxable_total" in proved
+        and "vendor_gstin" in proved
+        and gstin is not None
+        and sum_closes
+        and "s5.grand_total" in passed
+        and _tax_total_proved(invoice_works, header_checks, config, taxable, taxes, gstin)
+    ):
+        for name in taxes:
+            proved[name] = "the proved taxable value at the GST type and slab gives it"
+    if (
+        round_off is not None
+        and abs(round_off) <= _PROOF_ROUNDING
+        and sum_closes
+        and "s5.grand_total" in passed
+    ):
+        proved["round_off"] = "within Rs 1 and the grand total sum closes"
+    if (
+        total is not None
+        and sum_closes
+        and "s5.grand_total" in passed
+        and "taxable_total" in proved
+        and taxes
+        and all(name in proved for name in taxes)
+        and (round_off is None or "round_off" in proved)
+    ):
+        proved["grand_total"] = "taxable value, taxes and round-off prove it"
+
+    # Printed PO number naming exactly the POs the proved lines align to.
+    refs = [str(ref) for ref in (_value(header.po_refs) or ())]
+    po_numbers = {canonicalize_document_number(_doc_no(po.document)) for po in pos.values()}
+    goods_lines = [
+        work
+        for work in invoice_works
+        if (_line_amount(work.line) or _ZERO) != _ZERO
+        and _value(work.line.line_type) is not LineType.CHARGE
+    ]
+    po_field = values.get("po_refs")
+    if (
+        refs
+        and po_field is not None
+        and goods_lines
+        and all(f"line {work.line.line_no} quantity" in proved for work in goods_lines)
+        and {canonicalize_document_number(ref) for ref in refs} == po_numbers
+        and all(
+            po.vendor_id is not None and po.vendor_id == invoice.vendor_id for po in pos.values()
+        )
+        and not any(
+            check.check_id == "s1.po_open" and check.result is not CheckOutcome.PASS
+            for work in linked
+            for check in work.checks
+        )
+    ):
+        named_by_hand = any(
+            canonicalize_document_number(ref) in canonicalize_document_number(mark.text)
+            for ref in refs
+            for mark in _hand_marks(document)
+        )
+        if not named_by_hand or (len(refs) == 1 and not _on_hand_mark(document, po_field, refs)):
+            proved["po_refs"] = "a printed PO number naming the PO the proved lines align to"
+
+    # Invoice number and date: read by the AI itself, not handwritten, plausible.
+    invoice_number = _doc_no(document)
+    number_field = values.get("doc_no")
+    invoice_date = _doc_date(document)
+    date_field = values.get("doc_date")
+    pan = _pan_for(invoice, snapshot)
+    marks = _hand_marks(document)
+    invoice_marked = any(mark.looks_like == "invoice_number" for mark in marks)
+    if (
+        invoice_number
+        and number_field is not None
+        and _read_by_ai(number_field)
+        and cross.get("doc_no") in {"agree", "ai_only", "disagree"}
+        and not has_lookalike(invoice_number)
+        and not _on_hand_mark(document, number_field, [invoice_number])
+        and not (invoice_marked and number_field.evidence.bbox is None)
+        and invoice_date is not None
+        and total is not None
+        and pan is not None
+        and invoice.document_id not in duplicates
+        and not _check_ids(header_checks) & {"s1.exact_duplicate", "s1.suspected_duplicate"}
+    ):
+        proved["doc_no"] = "read by the AI, no look-alike character, not a duplicate"
+    po_dates = [_doc_date(po.document) for po in pos.values()]
+    if (
+        invoice_date is not None
+        and date_field is not None
+        and _read_by_ai(date_field)
+        and cross.get("doc_date") in {"agree", "ai_only", "disagree"}
+        and not _on_hand_mark(document, date_field, [invoice_date.isoformat()])
+        and invoice_date <= run_date
+        and all(po_date is not None for po_date in po_dates)
+        and invoice_date >= min(po_date for po_date in po_dates if po_date is not None)
+        and not any(
+            check.check_id in {"s6.date_order", "s6.grn_date_order"}
+            for work in linked
+            for check in work.checks
+        )
+    ):
+        proved["doc_date"] = "read by the AI, not after the run date, not before the PO"
+    return proved
 
 
 def _line_amounts_fingerprint(document: Document) -> tuple[Decimal, ...] | None:
@@ -2558,12 +3018,131 @@ def evaluate(
         header_checks = case_header_checks[invoice.document_id]
         reason_codes = list(case_reasons[invoice.document_id])
         confidence = gate_confidence[invoice.document_id]
+        # D-024 A (policy off: nothing below changes). Values the PO, GRN and arithmetic prove
+        # leave the AI-values check and count as certain at the extraction gate.
+        proved_values: dict[str, str] | None = None
+        untrusted_sources: dict[UUID, tuple[str, ...]] | None = None
+        ocr_disagreed: list[str] = []
+        if config.ai_proof_without_ocr == "on":
+            untrusted_sources = _source_untrusted(invoice_works, documents, config)
+            proved_values = _proved_values(
+                invoice,
+                invoice_works,
+                header_checks,
+                documents,
+                snapshot,
+                config,
+                run_date,
+                untrusted_sources,
+                frozenset(exact_duplicates) | frozenset(suspected_duplicates),
+            )
+            if proved_values:
+                header_checks = list(header_checks)
+                cross = _cross_checks(invoice.document)
+                ocr_disagreed = sorted(
+                    name for name in proved_values if cross.get(name) == "disagree"
+                )
+                ai_before = unverified_ai[invoice.document_id]
+                ai_remaining = tuple(name for name in ai_before if name not in proved_values)
+                # D-023 sets the supplier name aside only for a verified GSTIN; a GSTIN proved
+                # here (valid, same as every linked PO's, one vendor) is as good.
+                vendor_aside = (
+                    config.descriptive_ai_values == "on"
+                    and "vendor_name" in ai_remaining
+                    and "vendor_gstin" in proved_values
+                )
+                if vendor_aside:
+                    ai_remaining = tuple(name for name in ai_remaining if name != "vendor_name")
+                ai_at = next(
+                    (
+                        index
+                        for index, check in enumerate(header_checks)
+                        if check.check_id == "s1.ai_values_verified"
+                    ),
+                    None,
+                )
+                if ai_at is not None and (len(ai_remaining) != len(ai_before)):
+                    old_evidence = header_checks[ai_at].evidence
+                    ai_evidence_now: dict[str, Any] = {
+                        "message": (
+                            "Values read by AI count only after a person verifies them."
+                            if ai_remaining
+                            else "Every AI value was proved by the PO, the GRN and the "
+                            "invoice's own arithmetic, or set aside."
+                        )
+                    }
+                    if ai_remaining:
+                        ai_evidence_now["fields"] = list(ai_remaining)
+                    set_aside_now = list(old_evidence.get("set_aside", []))
+                    if vendor_aside:
+                        set_aside_now.append(
+                            {
+                                "field": "vendor_name",
+                                "reason": "supplier GSTIN is proved and every linked PO has "
+                                "the same vendor",
+                            }
+                        )
+                    if set_aside_now:
+                        ai_evidence_now["set_aside"] = set_aside_now
+                    ai_evidence_now["proved"] = [
+                        {"field": name, "reason": proved_values[name]}
+                        for name in ai_before
+                        if name in proved_values
+                    ]
+                    disagreed_here = [name for name in ocr_disagreed if name in ai_before]
+                    if disagreed_here:
+                        ai_evidence_now["ocr_disagreed"] = disagreed_here
+                    header_checks[ai_at] = (
+                        _make_check(
+                            "s1.ai_values_verified",
+                            CheckOutcome.REVIEW,
+                            code=ReasonCode.AI_VALUE_UNVERIFIED,
+                            level=ReasonLevel.REVIEW,
+                            expected=Decimal("0"),
+                            actual=Decimal(len(ai_remaining)),
+                            evidence=ai_evidence_now,
+                        )
+                        if ai_remaining
+                        else _make_check(
+                            "s1.ai_values_verified", CheckOutcome.PASS, evidence=ai_evidence_now
+                        )
+                    )
+                    if not ai_remaining and ReasonCode.AI_VALUE_UNVERIFIED in reason_codes:
+                        reason_codes.remove(ReasonCode.AI_VALUE_UNVERIFIED)
+                    unverified_ai[invoice.document_id] = ai_remaining
+                confidence = _gate_confidence(invoice.document, proved_values)
+                gate_at = next(
+                    (
+                        index
+                        for index, check in enumerate(header_checks)
+                        if check.check_id == "s1.extraction_gate"
+                        and check.code is ReasonCode.LOW_CONFIDENCE_DATA
+                    ),
+                    None,
+                )
+                if (
+                    gate_at is not None
+                    and not split_unconfirmed(invoice.document)
+                    and confidence is not None
+                    and confidence >= config.extraction_gate
+                ):
+                    del header_checks[gate_at]
+                    if ReasonCode.LOW_CONFIDENCE_DATA in reason_codes:
+                        reason_codes.remove(ReasonCode.LOW_CONFIDENCE_DATA)
         # Verify-by-match (D-013): when every leg of the proof holds, the checks that only
         # ask a person to look at the reading are lifted. One gap changes nothing.
         proved = False
         lifted = [check for check in header_checks if _proof_liftable(check)]
         if config.proof_by_match == "on" and lifted:
-            gaps = _proof_gaps(invoice, invoice_works, header_checks, documents, config)
+            gaps = _proof_gaps(
+                invoice,
+                invoice_works,
+                header_checks,
+                documents,
+                config,
+                proved_values,
+                untrusted_sources,
+            )
             if gaps:
                 # Say why, on the first check that still asks for a person.
                 position = header_checks.index(lifted[0])
@@ -2584,8 +3163,11 @@ def evaluate(
                             "lifted_checks": sorted({check.check_id for check in lifted}),
                             "ai_values": list(unverified_ai[invoice.document_id]),
                             "settled_by_arithmetic": sorted(
-                                _settled_by_arithmetic(invoice.document, config.extraction_gate)
+                                _settled_by_arithmetic(
+                                    invoice.document, config.extraction_gate, proved_values
+                                )
                             ),
+                            **({"ocr_disagreed": ocr_disagreed} if ocr_disagreed else {}),
                         },
                     )
                 )

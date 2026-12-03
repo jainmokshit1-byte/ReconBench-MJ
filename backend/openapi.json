@@ -3913,6 +3913,15 @@
       "PoliciesBody": {
         "additionalProperties": false,
         "properties": {
+          "ai_proof_without_ocr": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Ai Proof Without Ocr",
+            "type": "string"
+          },
           "date_order_level": {
             "enum": [
               "fail",
