@@ -2791,6 +2791,7 @@ class MappingService:
                 ] = ledger_row
         support_by_source = self._support_by_source(connection, workspace_id, po_ids)
         billed_by_source = self._billed_by_source(connection, workspace_id, po_ids)
+        received_by_source = self._received_by_source(connection, workspace_id, po_ids)
 
         result: list[MappingPO] = []
         for selected_row, document, vendor_id in selected:
@@ -2839,6 +2840,7 @@ class MappingService:
                     open_grn_qty_by_line=open_grn_qty,
                     grn_support_by_source=support_by_source.get(document_id, {}),
                     billed_by_source=billed_by_source.get(document_id, {}),
+                    received_by_source=received_by_source.get(document_id, {}),
                 )
             )
         return result
@@ -2954,6 +2956,52 @@ class MappingService:
             line_no = int(row.po_line_no)
             lines[line_no] = lines.get(line_no, Decimal("0")) + quantity
         return billed
+
+    @staticmethod
+    def _received_by_source(
+        connection: Connection, workspace_id: UUID, po_ids: Sequence[UUID]
+    ) -> dict[UUID, dict[UUID, dict[int, Decimal]]]:
+        """Accepted receipt quantity each GRN (any link state) took on each PO line (D-024 B3i).
+
+        Ledger entries of kind grn, plus opening balances under ``OPENING_SUPPORT``, so a
+        GRN's PO check can see what other receipts left of the ordered quantity.
+        """
+
+        if not po_ids:
+            return {}
+        ledger = metadata.tables["po_line_ledger"]
+        entry = metadata.tables["ledger_entry"]
+        received: dict[UUID, dict[UUID, dict[int, Decimal]]] = defaultdict(dict)
+        for row in connection.execute(
+            sa.select(
+                ledger.c.po_document_id,
+                ledger.c.po_line_no,
+                entry.c.source_document_id,
+                entry.c.opening_balance_id,
+                entry.c.accepted_delta,
+            )
+            .select_from(ledger.join(entry, entry.c.po_line_ledger_id == ledger.c.id))
+            .where(
+                ledger.c.workspace_id == workspace_id,
+                entry.c.workspace_id == workspace_id,
+                ledger.c.po_document_id.in_(po_ids),
+                sa.or_(
+                    entry.c.kind == DocType.GRN.value,
+                    entry.c.opening_balance_id.is_not(None),
+                ),
+            )
+        ):
+            quantity = cast(Decimal | None, row.accepted_delta) or Decimal("0")
+            if not quantity:
+                continue
+            source_id = cast(UUID | None, row.source_document_id)
+            key = OPENING_SUPPORT if row.opening_balance_id is not None else source_id
+            if key is None:
+                continue
+            lines = received[cast(UUID, row.po_document_id)].setdefault(key, {})
+            line_no = int(row.po_line_no)
+            lines[line_no] = lines.get(line_no, Decimal("0")) + quantity
+        return received
 
     @staticmethod
     def _mapping_config(connection: Connection, workspace_id: UUID) -> MappingConfig:

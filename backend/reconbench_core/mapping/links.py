@@ -22,6 +22,7 @@ from reconbench_core.extraction.handwritten_refs import short_of
 from reconbench_core.extraction.pages import split_unconfirmed
 from reconbench_core.normalize import (
     canonicalize_document_number,
+    normalize_item_text,
     parse_decimal,
     split_glued_units,
     validate_gstin,
@@ -173,6 +174,10 @@ class MappingPO(FrozenModel):
     """Invoice quantity each source document has consumed on each PO line (ledger entries that
     consume), so a check can judge the PO as it stood before one invoice's own billing
     (D-024 B2). ``None``: unknown, treated as nothing billed by that invoice."""
+    received_by_source: dict[UUID, dict[int, DecimalValue]] | None = None
+    """Accepted receipt quantity each GRN (and, under :data:`OPENING_SUPPORT`, the opening
+    balance) has taken on each PO line, in any link state, so a GRN's check can judge
+    capacity without its own receipt (D-024 B3i). ``None``: unknown, no capacity evidence."""
 
     @model_validator(mode="after")
     def _purchase_order_document(self) -> Self:
@@ -2332,27 +2337,144 @@ def _direct_grn_po_amount(source: MappingDocument, po: MappingPO, config: Mappin
     receipt cannot support it.
     """
 
-    if source.document.header.doc_type is not DocType.GRN:
-        return False
-    _, aligned, *_ = _content_breakdown(source, po, {}, config)
-    goods = {
-        line.line_no
+    return _grn_direct_pairs(source, po, config) is not None
+
+
+def _grn_goods_lines(source: MappingDocument) -> list[DocLine]:
+    return [
+        line
         for line in source.document.lines
         if not (
             getattr(line, "line_type", None) is not None and line.line_type.value.value == "charge"  # type: ignore[union-attr]
         )
-    }
-    if not aligned or goods != {row[0] for row in aligned}:
+    ]
+
+
+def _grn_direct_pairs(
+    source: MappingDocument, po: MappingPO, config: MappingConfig
+) -> tuple[tuple[int, int, Decimal], ...] | None:
+    """The GRN-line/PO-line pairs behind :func:`_direct_grn_po_amount`, or ``None``.
+
+    The best-line alignment is tried first. When it fails (several GRN lines landing on one
+    PO line double-count), a strict one-to-one pairing is tried (D-024 B3i).
+    """
+
+    if source.document.header.doc_type is not DocType.GRN:
+        return None
+    _, aligned, *_ = _content_breakdown(source, po, {}, config)
+    goods = {line.line_no for line in _grn_goods_lines(source)}
+    if aligned and goods == {row[0] for row in aligned}:
+        lines = {line.line_no: line for line in source.document.lines}
+        received: dict[int, Decimal] = {}
+        complete = True
+        for grn_line_no, po_line_no, _ in aligned:
+            quantity = _line_quantity(lines[grn_line_no])
+            if quantity is None:
+                complete = False
+                break
+            received[po_line_no] = received.get(po_line_no, _ZERO) + quantity
+        if complete:
+            amount, *_ = _amount_score_and_variances(source, po, aligned, received, config)
+            if amount == _ONE:
+                return aligned
+    return _strict_one_to_one_pairs(source, po, config)
+
+
+def _strict_one_to_one_pairs(
+    source: MappingDocument, po: MappingPO, config: MappingConfig
+) -> tuple[tuple[int, int, Decimal], ...] | None:
+    """Pair every GRN goods line with the one PO line of the exact same description.
+
+    Each GRN line has a description that equals exactly one PO line's description, the
+    targets are distinct, the GRN quantity does not exceed the PO line's ordered quantity,
+    the rates agree within the rate tolerance (strictly below the absolute one) and the
+    amounts close. Anything else returns ``None``.
+    """
+
+    goods = _grn_goods_lines(source)
+    if not goods:
+        return None
+    po_by_text: dict[str, list[DocLine]] = {}
+    for po_line in po.document.lines:
+        text = _line_value(po_line, "description")
+        key = normalize_item_text(str(text)).description if text else ""
+        if key:
+            po_by_text.setdefault(key, []).append(po_line)
+    rows: list[tuple[int, int, Decimal]] = []
+    received: dict[int, Decimal] = {}
+    for line in goods:
+        text = _line_value(line, "description")
+        key = normalize_item_text(str(text)).description if text else ""
+        targets = po_by_text.get(key, [])
+        if not key or len(targets) != 1:
+            return None
+        target = targets[0]
+        if target.line_no in received:
+            return None
+        grn_code = _line_value(line, "item_code")
+        po_code = _line_value(target, "item_code")
+        if grn_code and po_code and _canonical(str(grn_code)) != _canonical(str(po_code)):
+            return None
+        quantity = _line_quantity(line)
+        ordered = _line_quantity(target)
+        grn_rate = _line_value(line, "rate")
+        po_rate = _line_value(target, "rate")
+        if quantity is None or ordered is None or grn_rate is None or po_rate is None:
+            return None
+        if quantity <= _ZERO or quantity > ordered:
+            return None
+        rate_gap = abs(grn_rate - po_rate)
+        if rate_gap >= config.rate_tolerance_abs or (
+            rate_gap > abs(po_rate) * config.rate_tolerance_pct / Decimal("100")
+        ):
+            return None
+        received[target.line_no] = quantity
+        rows.append((line.line_no, target.line_no, _ONE))
+    pairs = tuple(sorted(rows))
+    amount, *_ = _amount_score_and_variances(source, po, pairs, received, config)
+    return pairs if amount == _ONE else None
+
+
+def _grn_receipt_evidence(source: MappingDocument, po: MappingPO, config: MappingConfig) -> bool:
+    """A GRN's PO reference is evidenced by receipt capacity, not invoice billing (D-024 B3i).
+
+    For a PO that invoice billing has used up: the PO is not closed or cancelled, the GRN's
+    own lines pair with the PO's lines (direct evidence) and, on each paired PO line, this
+    GRN's quantity fits within the ordered quantity less what other receipts took. Without
+    the per-source receipts (older snapshot) it never applies.
+    """
+
+    if po.received_by_source is None:
+        return False
+    status = po.document.header.status if isinstance(po.document.header, POHeader) else None
+    if status is not None and status.value is not POStatus.OPEN:
+        return False
+    pairs = _grn_direct_pairs(source, po, config)
+    if pairs is None:
         return False
     lines = {line.line_no: line for line in source.document.lines}
-    received: dict[int, Decimal] = {}
-    for grn_line_no, po_line_no, _ in aligned:
+    po_lines = {line.line_no: line for line in po.document.lines}
+    wanted: dict[int, Decimal] = {}
+    for grn_line_no, po_line_no, _ in pairs:
         quantity = _line_quantity(lines[grn_line_no])
         if quantity is None:
             return False
-        received[po_line_no] = received.get(po_line_no, _ZERO) + quantity
-    amount, *_ = _amount_score_and_variances(source, po, aligned, received, config)
-    return amount == _ONE
+        wanted[po_line_no] = wanted.get(po_line_no, _ZERO) + quantity
+    for po_line_no, quantity in wanted.items():
+        ordered = _line_quantity(po_lines[po_line_no])
+        if ordered is None:
+            return False
+        others = sum(
+            (
+                lines_received.get(po_line_no, _ZERO)
+                for other_id, lines_received in po.received_by_source.items()
+                if other_id != source.document_id
+            ),
+            _ZERO,
+        )
+        if quantity > ordered - others:
+            return False
+    return True
 
 
 def _content_breakdown(
@@ -3241,6 +3363,9 @@ def _system_check_reference_fields(
                     ):
                         continue
                     if not _po_is_open(po):
+                        if _grn_receipt_evidence(source, po, config):
+                            match_id = po.document_id
+                            break
                         continue
                     independent_part = _strong_part_match(source.document, po.document)
                     _, _, po_signals, _, _, _, _ = _content_breakdown(

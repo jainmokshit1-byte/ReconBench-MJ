@@ -517,3 +517,18 @@ def test_no_reference_fallback_link_is_suggested_even_with_the_most_permissive_c
     assert result.links
     assert all(link.state is LinkState.SUGGESTED for link in result.links)
     assert all(link.method is LinkMethod.CONTENT for link in result.links)
+
+
+def test_a_grn_for_a_po_other_receipts_already_took_up_is_never_auto_linked() -> None:
+    """D-024 B3i: a billed-out PO evidences a GRN by receipt capacity only; no capacity, no link."""
+
+    from decimal import Decimal as D
+    from uuid import UUID
+
+    from tests.scenarios import test_grn_po_receipt_evidence as receipt
+
+    taken = {UUID(int=6): {1: D("4"), 2: D("3")}}
+    po = receipt._po(receipt._po_doc(), billed_out=True, received=taken)
+    assert not receipt._is_auto(receipt._grn_doc(), po)
+    free = receipt._po(receipt._po_doc(), billed_out=True, received={})
+    assert receipt._is_auto(receipt._grn_doc(), free)
