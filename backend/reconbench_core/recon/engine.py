@@ -761,6 +761,41 @@ def _tax_total_proved(
     )
 
 
+def _percent_discount_tie(
+    line: DocLine,
+    po_line: DocLine,
+    quantity: Decimal,
+    amount: Decimal,
+    rate: Decimal | None,
+    po_rate: Decimal,
+) -> bool:
+    """D-024 A1: a discounted invoice line ties to the PO line through the same percent.
+
+    All must hold: the invoice line's discount is a percent by ``discount_percent`` (closes
+    within Rs 1, the rupee reading does not); the PO line's discount is a percent too and
+    equal; no freight on either line; the invoice rate equals the PO line rate; the invoice
+    amount equals the PO line's printed amount x invoice quantity / PO quantity within Rs 1.
+    Any other discounted line stays unproved.
+    """
+
+    def within(actual: Decimal, expected: Decimal) -> bool:
+        return abs(actual - expected) <= _PROOF_ROUNDING
+
+    if rate is None or rate != po_rate or _line_freight(po_line) is not None:
+        return False
+    invoice_percent = discount_percent(
+        quantity, rate, amount, _field_decimal(line, "discount"), within=within
+    )
+    po_quantity = _line_qty(po_line)
+    po_amount = _field_decimal(po_line, "amount")
+    if invoice_percent is None or po_quantity is None or po_quantity <= _ZERO or po_amount is None:
+        return False
+    po_percent = discount_percent(
+        po_quantity, po_rate, po_amount, _field_decimal(po_line, "discount"), within=within
+    )
+    return po_percent == invoice_percent and within(amount, po_amount * quantity / po_quantity)
+
+
 def _proved_values(
     invoice: ReconciliationDocument,
     invoice_works: list[_LineWork],
@@ -816,20 +851,30 @@ def _proved_values(
         amount = _field_decimal(line, "amount")
         # ``eligible`` is capped by the invoice quantity, so a quantity read too low is always
         # within what was ordered and received. Two printed numbers must tie: quantity x PO
-        # rate = the printed amount, so one misread breaks it. A discount (a percent or a
-        # column) or freight on the line is not proved here: the line keeps its click even
-        # when KI-025 closes it through a percent.
+        # rate = the printed amount, so one misread breaks it. Freight on the line is not
+        # proved here. A discounted line is proved only through a percent (KI-025): the
+        # invoice line and the PO line prove the same percent, the rates are equal and the
+        # amount is the PO line's printed amount pro-rated by quantity (``_percent_discount_tie``).
+        discounted = _field_decimal(line, "discount") not in (None, _ZERO)
         if (
             amount is None
             or po_rate is None
-            or _field_decimal(line, "discount") not in (None, _ZERO)
             or _line_freight(line) is not None
-            or abs(quantity * po_rate - amount) > _PROOF_ROUNDING
+            or (
+                not _percent_discount_tie(line, work.po_line, quantity, amount, rate, po_rate)
+                if discounted
+                else abs(quantity * po_rate - amount) > _PROOF_ROUNDING
+            )
         ):
             continue
         proved[f"{label} quantity"] = (
             "the line is aligned to a PO line, its quantity is within what the PO ordered and "
-            "the GRN accepted, and quantity x PO rate equals the printed amount"
+            "the GRN accepted, and "
+            + (
+                "its discount percent, rate and amount equal the PO line's"
+                if discounted
+                else "quantity x PO rate equals the printed amount"
+            )
         )
         unit_rate = [check for check in work.checks if check.check_id == "s5.unit_rate"]
         if (
@@ -839,7 +884,13 @@ def _proved_values(
             and abs(rate - po_rate) * quantity <= _PROOF_ROUNDING
         ):
             proved[f"{label} rate"] = "the rate equals the PO rate"
-            if abs(quantity * rate - amount) <= _PROOF_ROUNDING:
+            if discounted:
+                proved[f"{label} amount"] = (
+                    "the same discount percent as the PO line, the amount is the PO line's "
+                    "printed amount pro-rated by quantity"
+                )
+                proved[f"{label} discount"] = "a percent the PO line prints too"
+            elif abs(quantity * rate - amount) <= _PROOF_ROUNDING:
                 proved[f"{label} amount"] = "quantity x PO rate equals the amount, no discount"
 
     # Supplier GSTIN: valid, one vendor, the same GSTIN on every linked PO.

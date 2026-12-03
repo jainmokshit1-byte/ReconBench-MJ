@@ -313,7 +313,7 @@ def test_a_rate_that_is_not_the_po_rate_is_not_proved() -> None:
 
 
 def test_a_line_with_a_discount_keeps_its_amount_unproved() -> None:
-    # 10% off 480000 closes the line through KI-025's percent proof; Part A leaves it to a person.
+    # 10% off 480000 closes through KI-025's percent proof, but this PO line prints no percent.
     def discounted(document: Document) -> Document:
         document = _line(document, discount=Decimal("10"), amount=Decimal("432000"))
         return _misread_totals(document, taxable="432000", igst="77760", total="509760")
@@ -649,3 +649,99 @@ def test_an_ocr_kept_invoice_number_keeps_the_click_that_the_proof_by_match_lift
     assert any(
         "doc_no" in gap for check in result.checks for gap in check.evidence.get("proof_gaps", [])
     )
+
+
+# --- a line at a percent discount (KI-025 percent proof, both sides) -----------------------------
+
+
+def _discount_po(percent: str | None = "10", amount: str = "432000") -> Document:
+    document = _po_doc()
+    if percent is None:
+        return _line(document, amount=Decimal(amount))
+    return _line(document, discount=Decimal(percent), amount=Decimal(amount))
+
+
+def _discounted_invoice(
+    percent: str = "10", amount: str = "432000", *, rate: str = "48000", quantity: str = "10"
+) -> Document:
+    taxable = Decimal(amount)
+    igst = taxable * Decimal("0.18")
+
+    def change(document: Document) -> Document:
+        document = _line(
+            document,
+            quantity=Decimal(quantity),
+            rate=Decimal(rate),
+            discount=Decimal(percent),
+            amount=taxable,
+        )
+        return _misread_totals(
+            document, taxable=str(taxable), igst=str(igst), total=str(taxable + igst)
+        )
+
+    return _invoice(change)
+
+
+_LINE_VALUES = {"line 1 quantity", "line 1 rate", "line 1 amount", "line 1 discount"}
+
+
+def test_equal_percents_on_the_invoice_and_the_po_prove_the_discounted_line() -> None:
+    result = _run(_discounted_invoice(), po=_discount_po())
+    assert _proved(result) >= _LINE_VALUES
+    assert {"taxable_total", "grand_total"} <= _proved(result)
+    assert result.status in _MATCHED, [(c.check_id, c.result.value) for c in result.checks]
+
+
+def test_the_same_discounted_line_stays_unproved_with_the_policy_off() -> None:
+    result = _run(_discounted_invoice(), po=_discount_po(), config=_OFF)
+    assert not _proved(result)
+    assert result.status is CaseStatus.NEEDS_REVIEW
+
+
+def test_a_percent_that_differs_from_the_po_s_is_not_proved() -> None:
+    # Invoice 10%; the PO prints 12.5% and its own amount (420000) closes that percent.
+    result = _run(_discounted_invoice(), po=_discount_po("12.5", "420000"))
+    assert not _LINE_VALUES & _proved(result)
+    assert result.status not in _MATCHED
+
+
+def test_a_po_line_without_a_percent_does_not_prove_a_discounted_line() -> None:
+    result = _run(_discounted_invoice(), po=_discount_po(None, "480000"))
+    assert not _LINE_VALUES & _proved(result)
+    assert result.status not in _MATCHED
+
+
+def test_a_rupee_discount_is_not_proved() -> None:
+    # 480000 - 48000 = 432000: the printed 48000 closes as rupees, not as a percent.
+    result = _run(_discounted_invoice("48000"), po=_discount_po("48000"))
+    assert not _LINE_VALUES & _proved(result)
+    assert result.status not in _MATCHED
+
+
+def test_a_rate_that_differs_from_the_po_rate_is_not_proved_on_a_discounted_line() -> None:
+    # 10 x 47000 less 10% = 423000, a percent line on its own, but not the PO's rate.
+    result = _run(_discounted_invoice(rate="47000", amount="423000"), po=_discount_po())
+    assert not _LINE_VALUES & _proved(result)
+    assert result.status not in _MATCHED
+
+
+def test_a_po_line_that_does_not_close_the_same_percent_is_not_proved() -> None:
+    # The invoice line closes its own percent (10% of 480000 = 432000) but the PO prints
+    # 431990 with 10%: the PO line proves no percent at all.
+    result = _run(_discounted_invoice(), po=_discount_po("10", "431990"))
+    assert not _LINE_VALUES & _proved(result)
+    assert result.status not in _MATCHED
+
+
+def test_the_scaled_po_amount_must_tie_to_the_invoice_amount() -> None:
+    # Direct: equal percents and rates, amount 2 above the PO's printed amount x quantity ratio.
+    from reconbench_core.recon.engine import _percent_discount_tie
+
+    invoice = _discounted_invoice()
+    po = _discount_po()
+    line, po_line = invoice.lines[0], po.lines[0]
+    ten, rate = Decimal("10"), Decimal("48000")
+    assert _percent_discount_tie(line, po_line, ten, Decimal("432000"), rate, rate)
+    assert not _percent_discount_tie(line, po_line, ten, Decimal("432002"), rate, rate)
+    assert not _percent_discount_tie(line, po_line, ten, Decimal("432000"), Decimal("47999"), rate)
+    assert _percent_discount_tie(line, po_line, ten, Decimal("432000.90"), rate, rate)

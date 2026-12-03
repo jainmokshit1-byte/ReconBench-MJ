@@ -960,3 +960,154 @@ def test_canonical_refs_cases() -> None:
     # repaired number not among the clean ones, or no clean one: None
     assert _canonical_refs(_invoice(_tie_refs(PO2_NO)), "po") is None
     assert _canonical_refs(_invoice(_tie_refs(clean=False)), "po") is None
+
+
+# --- D-024 B3h, 3 Dec: an already AUTO reverse link gets the proof marker ----------------------
+
+
+def _reverse(
+    to_id: UUID = PO_ID, number: str = d4.PO_NO, *, state: LinkState = LinkState.AUTO
+) -> Any:
+    """An invoice->PO reverse link as an earlier pass left it (AUTO, or still suggested)."""
+
+    return _forged(
+        to_id,
+        number,
+        method=LinkMethod.REVERSE,
+        evidence=f"PO number found in document text: {number}",
+    ).model_copy(update={"state": state, "confidence": Decimal("0.97")})
+
+
+def test_an_auto_reverse_link_gets_the_marker_and_nothing_else_changes() -> None:
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=_reverse())
+    [link] = resolution.links
+    before = _reverse()
+    assert link.evidence == f"{before.evidence}; {HANDWRITTEN_CONTENT_EVIDENCE}"
+    assert link.model_dump(exclude={"evidence"}) == before.model_dump(exclude={"evidence"})
+    assert link.method is LinkMethod.REVERSE and link.state is LinkState.AUTO
+    assert promoted == {(INVOICE_ID, LinkType.INV_PO, PO_ID, LinkLevel.HEADER, None)}
+    assert resolution.outcome is ResolutionOutcome.LINKED
+
+
+def test_the_marker_is_added_once() -> None:
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    resolution, _ = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=_reverse())
+    again, promoted = _promote(
+        invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=resolution.links[0]
+    )
+    assert not promoted and again.links[0].evidence.count(HANDWRITTEN_CONTENT_EVIDENCE) == 1
+
+
+def test_a_marked_auto_reverse_link_makes_recon_match() -> None:
+    # The recon read path: AUTO and the marker in the evidence, as the service and the CLI do.
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    resolution, _ = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=_reverse())
+    [marked] = resolution.links
+    proved = marked.state is LinkState.AUTO and HANDWRITTEN_CONTENT_EVIDENCE in marked.evidence
+    assert proved
+    link = {
+        "method": marked.method,
+        "state": marked.state,
+        "confidence": marked.confidence,
+        "handwritten_content_proved": proved,
+    }
+    result = _case(_ai_invoice(lambda document: _header_without_refs(document)), link=link)
+    assert _proved(result) and result.status is CaseStatus.MATCHED
+    unmarked = {**link, "handwritten_content_proved": False}
+    assert not _proved(_case(_ai_invoice(lambda d: _header_without_refs(d)), link=unmarked))
+
+
+def test_an_auto_reverse_link_with_a_number_naming_another_po_gets_no_marker() -> None:
+    po1 = _po(2, _po_doc())
+    po2 = _po(3, _po_doc(PO2_NO, total="5900", lines=(("Other work", 5, 1000),)))
+    invoice = _invoice([d4._ref("po", PO2_NO)])
+    resolution, promoted = _promote(invoice, [po1, po2], PO_ID, d4.PO_NO, first=_reverse())
+    assert not promoted
+    assert HANDWRITTEN_CONTENT_EVIDENCE not in resolution.links[0].evidence
+
+
+def test_an_auto_reverse_link_with_a_competing_po_gets_no_marker() -> None:
+    twin = _po(3, _po_doc(PO2_NO))
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    resolution, promoted = _promote(
+        invoice, [_po(2, _po_doc()), twin], PO_ID, d4.PO_NO, first=_reverse()
+    )
+    assert not promoted
+    assert HANDWRITTEN_CONTENT_EVIDENCE not in resolution.links[0].evidence
+
+
+def test_a_suggested_reverse_link_stays_suggested_without_a_marker() -> None:
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    first = _reverse(state=LinkState.SUGGESTED)
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=first)
+    assert not promoted
+    assert resolution.links == (first,)
+
+
+def test_a_confirmed_reverse_link_is_left_alone() -> None:
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    first = _reverse(state=LinkState.CONFIRMED)
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=first)
+    assert not promoted
+    assert resolution.links == (first,)
+
+
+def _with_header_po_ref(invoice: Any, number: str) -> Any:
+    like = invoice.header.doc_no
+    assert like is not None
+    header = invoice.header.model_copy(
+        update={"po_refs": like.model_copy(update={"value": (number,)})}
+    )
+    return invoice.model_copy(update={"header": header})
+
+
+def test_an_auto_reverse_link_whose_header_po_ref_is_the_handwritten_number_gets_the_marker() -> (
+    None
+):
+    # The reader put the handwritten mark into po_refs too: the same reading, not another one.
+    invoice = _with_header_po_ref(_invoice([d4._ref("po", d4.PO_NO)]), d4.PO_NO)
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=_reverse())
+    assert promoted == {(INVOICE_ID, LinkType.INV_PO, PO_ID, LinkLevel.HEADER, None)}
+    assert HANDWRITTEN_CONTENT_EVIDENCE in resolution.links[0].evidence
+    assert resolution.links[0].state is LinkState.AUTO
+
+
+def test_an_auto_reverse_link_whose_header_po_ref_names_another_number_gets_no_marker() -> None:
+    invoice = _with_header_po_ref(_invoice([d4._ref("po", d4.PO_NO)]), PO2_NO)
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=_reverse())
+    assert not promoted
+    assert HANDWRITTEN_CONTENT_EVIDENCE not in resolution.links[0].evidence
+
+
+def test_a_labeled_link_with_a_header_po_ref_equal_to_the_handwritten_number_stays_suggested() -> (
+    None
+):
+    # Only the reverse link reads a matching header number as the same reading.
+    invoice = _with_header_po_ref(_invoice([d4._ref("po", d4.PO_NO)]), d4.PO_NO)
+    _, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO)
+    assert not promoted
+
+
+def test_a_line_level_auto_reverse_link_gets_no_marker() -> None:
+    invoice = _invoice([d4._ref("po", d4.PO_NO)])
+    first = _reverse().model_copy(update={"level": LinkLevel.LINE, "line_no": 1})
+    resolution, promoted = _promote(invoice, [_po(2, _po_doc())], PO_ID, d4.PO_NO, first=first)
+    assert not promoted and resolution.links == (first,)
+
+
+def test_the_policy_gates_the_promotion_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    from reconbench_core.mapping import links as links_module
+
+    calls: list[int] = []
+    real = links_module._promote_handwritten_content
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(links_module, "_promote_handwritten_content", spy)
+    _run(config=OFF)
+    assert not calls
+    _run(config=ON)
+    assert calls

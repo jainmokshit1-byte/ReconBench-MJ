@@ -1989,6 +1989,17 @@ def _canonical_refs(document: Document, ref_type: str) -> set[str] | None:
     return clean
 
 
+def _unmarked_auto_reverse(link: ProposedLink) -> bool:
+    """An AUTO (never CONFIRMED) invoice->PO reverse link without the B3h proof marker."""
+
+    return (
+        link.link_type is LinkType.INV_PO
+        and link.state is LinkState.AUTO
+        and link.method is LinkMethod.REVERSE
+        and HANDWRITTEN_CONTENT_EVIDENCE not in link.evidence
+    )
+
+
 def _promote_handwritten_content(
     output: dict[UUID, LinkResolution],
     documents: tuple[MappingDocument, ...],
@@ -1996,6 +2007,10 @@ def _promote_handwritten_content(
     config: MappingConfig,
 ) -> set[tuple[UUID, LinkType, UUID, LinkLevel, int | None]]:
     """D-024 B3h: a handwritten PO or GRN number plus the content proof makes the link AUTO.
+
+    An invoice->PO reverse link that is already AUTO (a person-confirmed one is left alone)
+    only gets the proof marker when the same conditions hold: state, confidence and method stay,
+    and recon then reads it as content-proved. A reverse link still suggested is never promoted.
 
     Considered: suggested header links of method LABELED or VIA_GRN. A link is tied to the
     typed handwritten references by its target: the PO a link points to must be named by a
@@ -2021,9 +2036,14 @@ def _promote_handwritten_content(
             link
             for link in links
             if link.link_type in {LinkType.INV_PO, LinkType.INV_GRN}
-            and link.state is LinkState.SUGGESTED
             and link.level is LinkLevel.HEADER
-            and link.method in {LinkMethod.LABELED, LinkMethod.VIA_GRN}
+            and (
+                (
+                    link.state is LinkState.SUGGESTED
+                    and link.method in {LinkMethod.LABELED, LinkMethod.VIA_GRN}
+                )
+                or _unmarked_auto_reverse(link)
+            )
         ]
         if not candidates:
             continue
@@ -2056,7 +2076,13 @@ def _promote_handwritten_content(
             if not unique or len(named) != 1:
                 continue
             grn = next(peer for peer in documents if peer.document_id in named)
-        printed_po_refs = bool(_unique_header_po_refs(document) or _line_po_refs(document))
+        header_po_refs = {_canonical(ref) for ref in _unique_header_po_refs(document)}
+        printed_po_refs = bool(header_po_refs or _line_po_refs(document))
+        # A reverse link: a header PO number equal to the handwritten number is the same
+        # reading (the reader put the handwritten mark into po_refs), not another reference.
+        reverse_refs_agree = (
+            not _line_po_refs(document) and bool(po_numbers) and header_po_refs <= po_numbers
+        )
         po_links = [link for link in candidates if link.link_type is LinkType.INV_PO]
         grn_links = [link for link in candidates if link.link_type is LinkType.INV_GRN]
         # Links tied to a typed reference by their target.
@@ -2064,6 +2090,7 @@ def _promote_handwritten_content(
             link
             for link in po_links
             if (link.method is LinkMethod.LABELED and not printed_po_refs and po_numbers)
+            or (link.method is LinkMethod.REVERSE and reverse_refs_agree)
             or (
                 link.method is LinkMethod.VIA_GRN
                 and grn is not None
@@ -2109,13 +2136,19 @@ def _promote_handwritten_content(
         updated: list[ProposedLink] = []
         for link in links:
             if any(link is chosen for chosen in to_promote):
-                link = link.model_copy(
-                    update={
-                        "state": LinkState.AUTO,
-                        "confidence": max(link.confidence, config.link_auto_accept),
-                        "evidence": f"{link.evidence}; {HANDWRITTEN_CONTENT_EVIDENCE}",
-                    }
-                )
+                if link.state is LinkState.AUTO:
+                    # An AUTO reverse link: only the proof marker is added.
+                    link = link.model_copy(
+                        update={"evidence": f"{link.evidence}; {HANDWRITTEN_CONTENT_EVIDENCE}"}
+                    )
+                else:
+                    link = link.model_copy(
+                        update={
+                            "state": LinkState.AUTO,
+                            "confidence": max(link.confidence, config.link_auto_accept),
+                            "evidence": f"{link.evidence}; {HANDWRITTEN_CONTENT_EVIDENCE}",
+                        }
+                    )
                 promoted.add(
                     (
                         source.document_id,
