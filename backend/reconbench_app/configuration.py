@@ -141,6 +141,10 @@ class PoliciesBody(_ConfigModel):
     # D-021: a handwritten PO + GRN reference that agree three ways (GRN prints that PO,
     # verified GSTIN, total) may link automatically.
     handwritten_cross_auto: Literal["off", "on"] = "off"
+    # D-024 B3h: a handwritten PO or GRN number that equals one PO's number and whose content
+    # alone (vendor GSTIN, total or lines) picks that same PO among all open POs of the vendor
+    # may link automatically.
+    handwritten_content_auto: Literal["off", "on"] = "off"
     # D-023: descriptive AI values no payment check depends on (vendor name when GSTIN and PO
     # vendor agree, aligned-line description/uom/hsn_sac/item_code) stop holding an invoice.
     descriptive_ai_values: Literal["off", "on"] = "off"

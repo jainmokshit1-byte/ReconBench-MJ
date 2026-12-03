@@ -250,6 +250,7 @@ def mapping_config_from_body(body: object) -> MappingConfig:
         limit_mode=ToleranceMode(str(tolerances.get("limit_mode", "or"))),
         alignment=alignment,
         handwritten_cross_auto=str(policies.get("handwritten_cross_auto", "off")) == "on",
+        handwritten_content_auto=str(policies.get("handwritten_content_auto", "off")) == "on",
     )
 
 
@@ -2789,6 +2790,7 @@ class MappingService:
                     int(ledger_row["po_line_no"])
                 ] = ledger_row
         support_by_source = self._support_by_source(connection, workspace_id, po_ids)
+        billed_by_source = self._billed_by_source(connection, workspace_id, po_ids)
 
         result: list[MappingPO] = []
         for selected_row, document, vendor_id in selected:
@@ -2836,6 +2838,7 @@ class MappingService:
                     grn_support_qty_by_line=grn_qty,
                     open_grn_qty_by_line=open_grn_qty,
                     grn_support_by_source=support_by_source.get(document_id, {}),
+                    billed_by_source=billed_by_source.get(document_id, {}),
                 )
             )
         return result
@@ -2909,6 +2912,48 @@ class MappingService:
             line_no = int(row.po_line_no)
             lines[line_no] = lines.get(line_no, Decimal("0")) + accepted
         return support
+
+    @staticmethod
+    def _billed_by_source(
+        connection: Connection, workspace_id: UUID, po_ids: Sequence[UUID]
+    ) -> dict[UUID, dict[UUID, dict[int, Decimal]]]:
+        """Invoice quantity each source has consumed on each PO line (D-024 B2).
+
+        Ledger entries of kind invoice that consume, so a check can add back one invoice's own
+        billing and judge the PO as it stood before it. Another document's billing is kept.
+        """
+
+        if not po_ids:
+            return {}
+        ledger = metadata.tables["po_line_ledger"]
+        entry = metadata.tables["ledger_entry"]
+        billed: dict[UUID, dict[UUID, dict[int, Decimal]]] = defaultdict(dict)
+        for row in connection.execute(
+            sa.select(
+                ledger.c.po_document_id,
+                ledger.c.po_line_no,
+                entry.c.source_document_id,
+                entry.c.billed_delta,
+            )
+            .select_from(ledger.join(entry, entry.c.po_line_ledger_id == ledger.c.id))
+            .where(
+                ledger.c.workspace_id == workspace_id,
+                entry.c.workspace_id == workspace_id,
+                ledger.c.po_document_id.in_(po_ids),
+                entry.c.kind == DocType.INVOICE.value,
+                entry.c.consumes.is_(True),
+                entry.c.source_document_id.is_not(None),
+            )
+        ):
+            quantity = cast(Decimal | None, row.billed_delta) or Decimal("0")
+            if not quantity:
+                continue
+            lines = billed[cast(UUID, row.po_document_id)].setdefault(
+                cast(UUID, row.source_document_id), {}
+            )
+            line_no = int(row.po_line_no)
+            lines[line_no] = lines.get(line_no, Decimal("0")) + quantity
+        return billed
 
     @staticmethod
     def _mapping_config(connection: Connection, workspace_id: UUID) -> MappingConfig:

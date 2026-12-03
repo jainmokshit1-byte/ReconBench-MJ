@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from reconbench_core.align import align_lines
 from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO, resolve_links
 from reconbench_core.normalize import validate_gstin
+from reconbench_core.normalize.trust import HANDWRITTEN_CONTENT_EVIDENCE
 from reconbench_core.parsers import ParserHints, parse
 from reconbench_core.recon import (
     ReconciliationConfig,
@@ -374,6 +375,10 @@ def _mapping_snapshot(
                 confidence=proposed.confidence,
                 level=proposed.level,
                 line_no=proposed.line_no,
+                handwritten_content_proved=(
+                    proposed.state is LinkState.AUTO
+                    and HANDWRITTEN_CONTENT_EVIDENCE in proposed.evidence
+                ),
             )
 
     return ReconciliationSnapshot(

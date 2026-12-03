@@ -24,8 +24,11 @@ from reconbench_core.normalize import (
     canonicalize_document_number,
     parse_decimal,
     split_glued_units,
+    validate_gstin,
 )
+from reconbench_core.normalize.trust import HANDWRITTEN_CONTENT_EVIDENCE, untrusted_proof_fields
 from reconbench_core.schema import (
+    AlignmentState,
     DecimalValue,
     DocLine,
     DocType,
@@ -37,6 +40,7 @@ from reconbench_core.schema import (
     FrozenModel,
     GRNHeader,
     InvoiceHeader,
+    LineType,
     LinkLevel,
     LinkMethod,
     LinkState,
@@ -82,6 +86,7 @@ class MappingConfig(FrozenModel):
 
     link_auto_accept: DecimalValue = Decimal("0.95")
     handwritten_cross_auto: bool = False
+    handwritten_content_auto: bool = False
     confidence_labeled: DecimalValue = Decimal("0.99")
     confidence_reverse: DecimalValue = Decimal("0.97")
     confidence_via_grn: DecimalValue = Decimal("0.95")
@@ -164,6 +169,10 @@ class MappingPO(FrozenModel):
     already auto or confirmed, plus opening balances under :data:`OPENING_SUPPORT`
     (WI-D4, D90: no self-support). ``None`` is the older snapshot, whose
     ``grn_support_qty_by_line`` is used as given."""
+    billed_by_source: dict[UUID, dict[int, DecimalValue]] | None = None
+    """Invoice quantity each source document has consumed on each PO line (ledger entries that
+    consume), so a check can judge the PO as it stood before one invoice's own billing
+    (D-024 B2). ``None``: unknown, treated as nothing billed by that invoice."""
 
     @model_validator(mode="after")
     def _purchase_order_document(self) -> Self:
@@ -420,6 +429,23 @@ def _po_is_open(po: MappingPO) -> bool:
         po.open_balance > _ZERO
         and any(quantity > _ZERO for quantity in po.open_qty_by_line.values())
         and (status is None or status.value is POStatus.OPEN)
+    )
+
+
+def _po_open_before(po: MappingPO, source_id: UUID) -> bool:
+    """The PO is open as it stood before ``source_id``'s own billing (D-024 B2 (2), (4)).
+
+    Status not closed or cancelled, and some line has quantity left once what this invoice
+    itself consumed is added back. Another document's billing still closes the PO.
+    """
+
+    status = po.document.header.status if isinstance(po.document.header, POHeader) else None
+    if status is not None and status.value is not POStatus.OPEN:
+        return False
+    own = (po.billed_by_source or {}).get(source_id, {})
+    return any(
+        quantity + own.get(line_no, _ZERO) > _ZERO
+        for line_no, quantity in {**{n: _ZERO for n in own}, **po.open_qty_by_line}.items()
     )
 
 
@@ -1608,6 +1634,478 @@ def _promote_handwritten_cross(
                         "state": LinkState.AUTO,
                         "confidence": max(link.confidence, config.link_auto_accept),
                         "evidence": f"{link.evidence}; {_CROSS_EVIDENCE}",
+                    }
+                )
+                promoted.add(
+                    (
+                        source.document_id,
+                        link.link_type,
+                        link.to_document_id,
+                        link.level,
+                        link.line_no,
+                    )
+                )
+            updated.append(link)
+        prior = output[source.document_id]
+        outcome = prior.outcome
+        if (
+            outcome is ResolutionOutcome.SUGGESTED
+            and not prior.candidates
+            and not any(link.state is LinkState.SUGGESTED for link in updated)
+        ):
+            outcome = ResolutionOutcome.LINKED
+        output[source.document_id] = prior.model_copy(
+            update={"links": tuple(updated), "outcome": outcome}
+        )
+    return promoted
+
+
+def _trusted_value(field: object | None) -> bool:
+    """A value a proof may read: not read by AI, or checked by a person or the system."""
+
+    return not _read_by_ai(field) or _field_is_verified(field)
+
+
+def _is_goods(line: DocLine) -> bool:
+    line_type = getattr(line, "line_type", None)
+    return not (line_type is not None and line_type.value is LineType.CHARGE)
+
+
+def _same_vendor(source: MappingDocument, other_vendor_id: UUID | None, other: Document) -> bool:
+    """Same supplier by GSTIN, or by resolved vendor when either side has no GSTIN."""
+
+    mine = _gstin_value(source.document, "vendor_gstin")
+    theirs = _gstin_value(other, "vendor_gstin")
+    if mine is not None and theirs is not None:
+        return mine == theirs
+    return source.vendor_id is not None and source.vendor_id == other_vendor_id
+
+
+def _lines_equal_basis(source: MappingDocument, po: MappingPO, config: MappingConfig) -> bool:
+    """Every goods line of the invoice is ALIGNED to a PO line with equal quantity and rate."""
+
+    goods = [line for line in source.document.lines if _is_goods(line)]
+    if not goods:
+        return False
+    po_lines = {line.line_no: line for line in po.document.lines}
+    by_line = {line.line_no: line for line in goods}
+    matched = 0
+    for match in align_lines(source.document.lines, po.document.lines, config.alignment):
+        if match.state is AlignmentState.CHARGE:
+            continue
+        invoice_line = by_line.get(match.invoice_line_no)
+        po_line = po_lines.get(match.po_line_no) if match.po_line_no is not None else None
+        if (
+            invoice_line is None
+            or po_line is None
+            or match.state is not AlignmentState.ALIGNED
+            or _line_quantity(invoice_line) is None
+            or _line_quantity(invoice_line) != _line_quantity(po_line)
+            or _line_value(invoice_line, "rate") is None
+            or _line_value(invoice_line, "rate") != _line_value(po_line, "rate")
+        ):
+            return False
+        matched += 1
+    return matched == len(goods)
+
+
+def _content_basis(
+    source: MappingDocument,
+    po: MappingPO,
+    grns: tuple[MappingDocument, ...],
+    config: MappingConfig,
+    *,
+    one_grn: bool,
+) -> tuple[str, MappingDocument | None] | None:
+    """B2 (3): how the invoice's own content fits this PO, or ``None``.
+
+    The invoice total within Rs 1 of the PO total, or of the total of one GRN (of ``grns``)
+    that prints this PO's number, or every goods line ALIGNED with equal quantity and rate.
+    A total read by AI counts only when a person or the OCR reading backs it, and the PO's
+    and GRN's own totals only when they are not unchecked AI values.
+    """
+
+    total = _self_supported_total(source.document)
+    po_total = _grand_total(po.document)
+    if (
+        total is not None
+        and _trusted_value(po.document.header.grand_total)
+        and _within_rupee(total, po_total)
+    ):
+        return "invoice total = PO total", None
+    if total is not None:
+        fitting = [
+            grn
+            for grn in grns
+            if _cites_po(grn.document, _doc_no(po.document))
+            and po.document_id not in grn.rejected_po_ids
+            and _trusted_value(grn.document.header.grand_total)
+            and _within_rupee(total, _grand_total(grn.document))
+        ]
+        if len(fitting) == 1 or (fitting and not one_grn):
+            return f"invoice total = total of GRN {_doc_no(fitting[0].document)}", fitting[0]
+    if _lines_equal_basis(source, po, config):
+        return "every goods line equal in quantity and rate", None
+    return None
+
+
+def _proof_line_numbers(
+    source: MappingDocument, po: MappingPO, grn: MappingDocument | None, config: MappingConfig
+) -> tuple[set[int], set[int]]:
+    """The PO and GRN lines a link proof reads (T1).
+
+    The PO lines the invoice aligns to; when mapping aligns none (a total-only fit), every
+    PO line, because then the whole PO total is the evidence. The GRN lines that align to
+    those PO lines, or every GRN line when none does.
+    """
+
+    po_used = {
+        match.po_line_no
+        for match in align_lines(source.document.lines, po.document.lines, config.alignment)
+        if match.po_line_no is not None
+    } or {line.line_no for line in po.document.lines}
+    grn_used: set[int] = set()
+    if grn is not None:
+        grn_used = {
+            match.invoice_line_no
+            for match in align_lines(grn.document.lines, po.document.lines, config.alignment)
+            if match.po_line_no in po_used
+        } or {line.line_no for line in grn.document.lines}
+    return po_used, grn_used
+
+
+def _other_reference(
+    source: MappingDocument,
+    po: MappingPO,
+    grn: MappingDocument | None,
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+) -> bool:
+    """B2 (5): the invoice names another PO or GRN than this PO and this GRN.
+
+    Printed and typed PO references, printed GRN references and typed GRN references block on
+    any difference (a typed GRN reference may name the GRN by its short ``MM-NNN`` form).
+    An ``annotation_refs`` value is free text and blocks only when it equals the number of
+    another real PO or GRN in the pool.
+    """
+
+    po_no = _canonical(_doc_no(po.document))
+    document = source.document
+    po_names = {_canonical(ref) for ref in _unique_header_po_refs(document)}
+    po_names |= {_canonical(ref) for _, ref in _line_po_refs(document)}
+    po_names |= {_canonical(str(ref["normalised"])) for ref in _typed_refs(document, "po")}
+    if po_names - {po_no}:
+        return True
+    grn_no = _doc_no(grn.document) if grn is not None else None
+    header = document.header
+    if isinstance(header, InvoiceHeader) and header.grn_refs is not None:
+        printed = {_canonical(str(ref)) for ref in header.grn_refs.value}
+        if printed - ({_canonical(grn_no)} if grn_no else set()):
+            return True
+    for ref in _typed_refs(document, "grn"):
+        if grn_no is None or not _typed_ref_names((ref,), grn_no):
+            return True
+    other_numbers = {
+        _canonical(_doc_no(other.document))
+        for other in purchase_orders
+        if other.document_id != po.document_id
+    } | {
+        _canonical(_doc_no(other.document))
+        for other in documents
+        if other.document.header.doc_type is DocType.GRN
+        and (grn is None or other.document_id != grn.document_id)
+    }
+    other_numbers.discard("")
+    annotation = {
+        _canonical(value)
+        for value in _extra_values(
+            document, {"annotation_refs", "handwritten_refs", "handwritten_references"}
+        )
+    }
+    return bool(annotation & other_numbers)
+
+
+def _link_proved(
+    source: MappingDocument,
+    po: MappingPO,
+    *,
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    output: Mapping[UUID, LinkResolution],
+    config: MappingConfig,
+    grn: MappingDocument | None = None,
+) -> str | None:
+    """D-024 B2: the link invoice -> ``po`` is proved by the invoice's own content.
+
+    Returns the basis text, or ``None`` when any of the seven conditions fails:
+    (1) the invoice's supplier GSTIN is valid and equals the PO's (and the GRN's);
+    (2) the PO is open as it stood before this invoice's own billing (``_po_open_before``)
+        and no person rejected the invoice->PO, invoice->GRN or GRN->PO pair;
+    (3) the content fits (``_content_basis``); a GRN total counts only for ``grn``;
+    (4) exactly one PO of that supplier fits that way, ignoring every PO number;
+    (5) no other reference on the invoice names another PO or GRN, and no other live link
+        of the invoice points elsewhere;
+    (6) a GRN used: same supplier, all its GRN->PO links point to this PO and one is AUTO or
+        CONFIRMED, and neither it nor the PO carries an unchecked AI value (R1 would demote
+        its link otherwise);
+    (7) T1: no untrusted proof field on the PO or GRN, no unconfirmed page split on any of
+        the three documents.
+    """
+
+    document = source.document
+    header = document.header
+    if not isinstance(header, InvoiceHeader):
+        return None
+    vendor = _gstin_value(document, "vendor_gstin")
+    result = validate_gstin(vendor) if vendor else None
+    if (
+        result is None
+        or not result.is_valid
+        or _gstin_value(po.document, "vendor_gstin") != vendor
+        or (
+            source.vendor_id is not None
+            and po.vendor_id is not None
+            and source.vendor_id != po.vendor_id
+        )
+    ):
+        return None
+    if grn is not None and (
+        _gstin_value(grn.document, "vendor_gstin") != vendor
+        or (
+            source.vendor_id is not None
+            and grn.vendor_id is not None
+            and source.vendor_id != grn.vendor_id
+        )
+    ):
+        return None
+    # (2) open and not rejected
+    links = output[source.document_id].links
+    rejected_targets = {link.to_document_id for link in links if link.state is LinkState.REJECTED}
+    if (
+        not _po_open_before(po, source.document_id)
+        or po.document_id in source.rejected_po_ids
+        or po.document_id in rejected_targets
+        or any(pair_po == po.document_id for _, pair_po in source.rejected_line_po_pairs)
+        or (
+            grn is not None
+            and (
+                po.document_id in grn.rejected_po_ids
+                or grn.document_id in rejected_targets
+                or grn.document_id in source.rejected_po_ids
+            )
+        )
+    ):
+        return None
+    # (3) the content fits this PO
+    vendor_grns = tuple(
+        peer
+        for peer in documents
+        if peer.document.header.doc_type is DocType.GRN
+        and _gstin_value(peer.document, "vendor_gstin") == vendor
+    )
+    basis = _content_basis(source, po, (grn,) if grn is not None else (), config, one_grn=True)
+    if basis is None:
+        return None
+    # (4) exactly one open PO of the supplier fits, whatever its number says
+    for other in purchase_orders:
+        if (
+            other.document_id != po.document_id
+            and _po_open_before(other, source.document_id)
+            and _same_vendor(source, other.vendor_id, other.document)
+            and _content_basis(source, other, vendor_grns, config, one_grn=False) is not None
+        ):
+            return None
+    # (5) nothing else is named or linked
+    if _other_reference(source, po, grn, documents, purchase_orders):
+        return None
+    for link in links:
+        if link.state is LinkState.REJECTED:
+            continue
+        if link.link_type is LinkType.INV_PO and link.to_document_id != po.document_id:
+            return None
+        if link.link_type is LinkType.INV_GRN and (
+            grn is None or link.to_document_id != grn.document_id
+        ):
+            return None
+    # (6) the GRN used
+    if grn is not None:
+        grn_links = [
+            link
+            for link in output[grn.document_id].links
+            if link.link_type is LinkType.GRN_PO and link.state is not LinkState.REJECTED
+        ]
+        if (
+            not grn_links
+            or any(link.to_document_id != po.document_id for link in grn_links)
+            or not any(link.state in {LinkState.AUTO, LinkState.CONFIRMED} for link in grn_links)
+            or not _cites_po(grn.document, _doc_no(po.document))
+            or _has_unverified_ai_values(grn.document)
+            or _has_unverified_ai_values(po.document)
+            or split_unconfirmed(grn.document)
+        ):
+            return None
+    # (7) T1 and the page split
+    if split_unconfirmed(document) or split_unconfirmed(po.document):
+        return None
+    po_lines, grn_lines = _proof_line_numbers(source, po, grn, config)
+    if untrusted_proof_fields(po.document, role="po", used_line_nos=po_lines):
+        return None
+    if grn is not None and untrusted_proof_fields(
+        grn.document, role="grn", used_line_nos=grn_lines
+    ):
+        return None
+    return f"{basis[0]}; the only open PO of the supplier that fits"
+
+
+# Repair rules that only fix the layout of a number (prefix, spaces, serial split) and change
+# no digit. Every other rule (``slash_read_as_1``, ``stray_1_after_slash``, any look-alike
+# fold) turns a misread into a number, so its result cannot prove a link (D-024 B3h 4).
+_FORMATTING_REPAIRS = frozenset(
+    {"po_prefix", "fy_space", "spaces_around_separators", "split_serial"}
+)
+
+
+def _canonical_refs(document: Document, ref_type: str) -> set[str] | None:
+    """Canonical numbers of the typed handwritten references of one type.
+
+    ``None`` when any reference was repaired by a rule that is not a formatting rule.
+    """
+
+    refs = _typed_refs(document, ref_type)
+    for ref in refs:
+        steps = ref.get("steps") or ()
+        if any(
+            not isinstance(step, Mapping) or step.get("rule") not in _FORMATTING_REPAIRS
+            for step in steps
+        ):
+            return None
+    return {_canonical(str(ref["normalised"])) for ref in refs}
+
+
+def _promote_handwritten_content(
+    output: dict[UUID, LinkResolution],
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    config: MappingConfig,
+) -> set[tuple[UUID, LinkType, UUID, LinkLevel, int | None]]:
+    """D-024 B3h: a handwritten PO or GRN number plus the content proof makes the link AUTO.
+
+    Considered: suggested header links of method LABELED or VIA_GRN. A link is tied to the
+    typed handwritten references by its target: the PO a link points to must be named by a
+    typed PO reference (canonical equality), or, for a link through a GRN, the GRN it goes
+    through must be named by the typed GRN reference. A LABELED invoice->PO link needs an
+    invoice without printed PO references, so a typed reference is its only source.
+    A GRN is named by canonical equality or by its short ``MM-NNN`` form, only when exactly
+    one supplier GRN matches; a PO only by canonical equality. A typed reference repaired by a
+    rule other than a formatting rule is no reading at all. ``_link_proved`` must hold, which
+    includes that the content alone, ignoring every number, picks this PO among all open POs
+    of the supplier. Nothing is created and a rejected pair is never promoted. Updates
+    ``output`` in place and returns the keys of the promoted links.
+    """
+
+    promoted: set[tuple[UUID, LinkType, UUID, LinkLevel, int | None]] = set()
+    pos_by_id = {po.document_id: po for po in purchase_orders}
+    for source in documents:
+        if source.document.header.doc_type is not DocType.INVOICE:
+            continue
+        links = output[source.document_id].links
+        candidates = [
+            link
+            for link in links
+            if link.link_type in {LinkType.INV_PO, LinkType.INV_GRN}
+            and link.state is LinkState.SUGGESTED
+            and link.level is LinkLevel.HEADER
+            and link.method in {LinkMethod.LABELED, LinkMethod.VIA_GRN}
+        ]
+        if not candidates:
+            continue
+        document = source.document
+        po_numbers = _canonical_refs(document, "po")
+        grn_numbers = _canonical_refs(document, "grn")
+        if po_numbers is None or grn_numbers is None:
+            continue
+        typed_grn_refs = _typed_refs(document, "grn")
+        if not po_numbers and not typed_grn_refs:
+            continue
+        vendor = _gstin_value(document, "vendor_gstin")
+        grn: MappingDocument | None = None
+        if typed_grn_refs:
+            # Every typed GRN reference names exactly one supplier GRN, and the same one.
+            named: set[UUID] = set()
+            unique = True
+            for ref in typed_grn_refs:
+                found = [
+                    peer
+                    for peer in documents
+                    if peer.document.header.doc_type is DocType.GRN
+                    and _gstin_value(peer.document, "vendor_gstin") == vendor
+                    and _typed_ref_names((ref,), _doc_no(peer.document))
+                ]
+                if len(found) != 1:
+                    unique = False
+                    break
+                named.add(found[0].document_id)
+            if not unique or len(named) != 1:
+                continue
+            grn = next(peer for peer in documents if peer.document_id in named)
+        printed_po_refs = bool(_unique_header_po_refs(document) or _line_po_refs(document))
+        po_links = [link for link in candidates if link.link_type is LinkType.INV_PO]
+        grn_links = [link for link in candidates if link.link_type is LinkType.INV_GRN]
+        # Links tied to a typed reference by their target.
+        po_links = [
+            link
+            for link in po_links
+            if (link.method is LinkMethod.LABELED and not printed_po_refs and po_numbers)
+            or (
+                link.method is LinkMethod.VIA_GRN
+                and grn is not None
+                and link.via_document_id == grn.document_id
+            )
+        ]
+        grn_links = [
+            link for link in grn_links if grn is not None and link.to_document_id == grn.document_id
+        ]
+        po_targets = {link.to_document_id for link in po_links}
+        if len(po_targets) > 1 or not (po_links or grn_links):
+            continue
+        po: MappingPO | None = None
+        if po_links:
+            po = pos_by_id.get(next(iter(po_targets)))
+            # A typed PO reference, when there is one, names exactly this PO.
+            if po is None or (po_numbers and po_numbers != {_canonical(_doc_no(po.document))}):
+                continue
+        elif grn is not None and not po_numbers:
+            # A GRN number alone: the one PO all of that GRN's links point to.
+            targets = {
+                link.to_document_id
+                for link in output[grn.document_id].links
+                if link.link_type is LinkType.GRN_PO and link.state is not LinkState.REJECTED
+            }
+            po = pos_by_id.get(next(iter(targets))) if len(targets) == 1 else None
+        if po is None:
+            continue
+        if (
+            _link_proved(
+                source,
+                po,
+                documents=documents,
+                purchase_orders=purchase_orders,
+                output=output,
+                config=config,
+                grn=grn,
+            )
+            is None
+        ):
+            continue
+        to_promote = (*po_links, *grn_links)
+        updated: list[ProposedLink] = []
+        for link in links:
+            if any(link is chosen for chosen in to_promote):
+                link = link.model_copy(
+                    update={
+                        "state": LinkState.AUTO,
+                        "confidence": max(link.confidence, config.link_auto_accept),
+                        "evidence": f"{link.evidence}; {HANDWRITTEN_CONTENT_EVIDENCE}",
                     }
                 )
                 promoted.add(
@@ -3597,6 +4095,12 @@ def resolve_links(
         if selected_config.handwritten_cross_auto
         else set()
     )
+    if selected_config.handwritten_content_auto:
+        # After D-021 so a pair it already promoted is left alone; R1 below treats these
+        # promoted links like D-021's: only the PO and GRN side is checked.
+        promoted_cross = promoted_cross | _promote_handwritten_content(
+            output, sorted_documents, sorted_pos, selected_config
+        )
 
     updates_by_source: dict[UUID, list[FieldVerificationUpdate]] = {}
     for update in verification_updates:

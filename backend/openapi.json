@@ -3942,6 +3942,15 @@
           "duplicate": {
             "$ref": "#/components/schemas/DuplicatePolicyBody"
           },
+          "handwritten_content_auto": {
+            "default": "off",
+            "enum": [
+              "off",
+              "on"
+            ],
+            "title": "Handwritten Content Auto",
+            "type": "string"
+          },
           "handwritten_cross_auto": {
             "default": "off",
             "enum": [

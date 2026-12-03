@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
@@ -475,6 +475,7 @@ def _proof_gaps(
     printed_refs = {
         canonicalize_document_number(str(ref)) for ref in (_value(header.po_refs) or ())
     }
+    po_ref_texts = [str(ref) for ref in (_value(header.po_refs) or ())]
     refs_confirmed = _reading_confirmed("po_refs", values.get("po_refs"), cross, gate, proved)
     if not invoice_works:
         gaps.append("no lines")
@@ -528,11 +529,23 @@ def _proof_gaps(
                 or work.link.confidence < config.link_auto_accept
             ):
                 gaps.append(f"{line} link needs a person")
+            elif work.link.state is LinkState.AUTO and work.link.handwritten_content_proved:
+                # D-024 B3h: the linker promoted this link because the handwritten number
+                # equals this PO's number AND the invoice's content alone picks exactly this
+                # PO among all open POs of the vendor. Every other leg here still runs on
+                # this PO's own lines, so a misread number cannot get through on its own.
+                pass
             elif (
                 not refs_confirmed
                 or canonicalize_document_number(_doc_no(work.po.document)) not in printed_refs
             ):
                 gaps.append(f"{line} PO number is not a printed reference both readers read")
+            elif _refs_handwritten_only(
+                document, values.get("po_refs"), po_ref_texts, [_doc_no(work.po.document)]
+            ):
+                # A number only written by hand is not a printed reference (D-005), as in
+                # part A's po_refs row: a number both printed and handwritten counts as printed.
+                gaps.append(f"{line} PO number is only handwritten")
     return tuple(gaps)
 
 
@@ -653,6 +666,31 @@ def _on_hand_mark(document: Document, value: FieldValue[object] | None, texts: l
         )
     names = {canonicalize_document_number(text) for text in texts} - {""}
     return any(name in canonicalize_document_number(mark.text) for mark in marks for name in names)
+
+
+def _refs_handwritten_only(
+    document: Document,
+    po_field: FieldValue[object] | None,
+    refs: list[str],
+    numbers: Sequence[str | None],
+) -> bool:
+    """One of ``numbers`` is spelled by a handwritten mark and the PO number field is not
+    read from print (D-024 part A and the proof's link leg share this rule).
+
+    A single printed reference whose own box (AI reading) is not on a handwritten mark counts
+    as printed even when the same number is also written by hand elsewhere.
+    """
+
+    named_by_hand = any(
+        canonicalize_document_number(number or "") in canonicalize_document_number(mark.text)
+        for number in numbers
+        for mark in _hand_marks(document)
+    )
+    if not named_by_hand:
+        return False
+    return not (
+        len(refs) == 1 and po_field is not None and not _on_hand_mark(document, po_field, refs)
+    )
 
 
 def _check_ids(checks: Iterable[CheckResult], outcome: CheckOutcome | None = None) -> set[str]:
@@ -908,14 +946,9 @@ def _proved_values(
             for work in linked
             for check in work.checks
         )
+        and not _refs_handwritten_only(document, po_field, refs, refs)
     ):
-        named_by_hand = any(
-            canonicalize_document_number(ref) in canonicalize_document_number(mark.text)
-            for ref in refs
-            for mark in _hand_marks(document)
-        )
-        if not named_by_hand or (len(refs) == 1 and not _on_hand_mark(document, po_field, refs)):
-            proved["po_refs"] = "a printed PO number naming the PO the proved lines align to"
+        proved["po_refs"] = "a printed PO number naming the PO the proved lines align to"
 
     # Invoice number and date: read by the AI itself, not handwritten, plausible.
     invoice_number = _doc_no(document)

@@ -2689,6 +2689,12 @@ export interface components {
             descriptive_ai_values: "off" | "on";
             duplicate: components["schemas"]["DuplicatePolicyBody"];
             /**
+             * Handwritten Content Auto
+             * @default off
+             * @enum {string}
+             */
+            handwritten_content_auto: "off" | "on";
+            /**
              * Handwritten Cross Auto
              * @default off
              * @enum {string}

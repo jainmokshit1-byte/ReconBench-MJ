@@ -31,6 +31,10 @@ from reconbench_core.schema import (
 
 ProofRole = Literal["po", "grn"]
 
+# Evidence suffix of a link the linker promoted to AUTO because a handwritten PO or GRN number
+# and the invoice's content agree (D-024 B3h). The reconciliation snapshot carries it as a flag.
+HANDWRITTEN_CONTENT_EVIDENCE = "handwritten number and content agree (D-024 B3h)"
+
 # Letters read for digits: the duplicate check's fold table, unchanged.
 _LOOKALIKE_FOLD = str.maketrans(
     {"O": "0", "I": "1", "L": "1", "|": "1", "S": "5", "B": "8", "Z": "2"}
