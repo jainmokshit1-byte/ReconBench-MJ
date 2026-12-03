@@ -292,6 +292,14 @@ def _product_words(item: NormalizedItem) -> set[str]:
     }
 
 
+def shared_product_word(left: str, right: str) -> bool:
+    """Whether two item descriptions share at least one product word (not a generic word)."""
+
+    return bool(
+        _product_words(normalize_item_text(left)) & _product_words(normalize_item_text(right))
+    )
+
+
 def _numbers_identify(
     invoice_line: DocLine,
     po_line: DocLine,
@@ -552,5 +560,6 @@ __all__ = [
     "AlignmentResult",
     "AlignmentWeights",
     "align_lines",
+    "shared_product_word",
     "spec_tokens_conflict",
 ]

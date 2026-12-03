@@ -602,6 +602,11 @@ class _TotalsPick:
     """The winning value of each conflicting total (``None``: none of its readings fit)."""
     proven: frozenset[str]
     """Conflicting totals an independent reader (the OCR) backs, kept without a mark."""
+    retagged: Mapping[str, tuple[Decimal, Decimal]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    """Tax total name → (value, the read taxable value it came from): a value the reader
+    tagged ``taxable_total`` that the invoice's arithmetic shows to be the tax (fix B1)."""
 
 
 def _interstate(
@@ -636,6 +641,36 @@ def _lines_for_sum(lines: Sequence[VisionLine]) -> list[LineNumbers]:
             return []
         amounts.append(amount)
     return [LineNumbers(Num(None), Num(None), Num(amount)) for amount in amounts]
+
+
+def _lines_without_junk(
+    lines: Sequence[VisionLine], taxable: Sequence[Decimal], grand: Sequence[Decimal]
+) -> list[VisionLine]:
+    """The read lines minus a subtotal or bank row (the same rule as the later junk pass)."""
+
+    def number(line: VisionLine, name: str, parse: Any) -> Decimal | None:
+        text = line.cells.get(name)
+        return parse(text) if isinstance(text, str) else None
+
+    def text_of(line: VisionLine, name: str) -> str | None:
+        text = line.cells.get(name)
+        return text if isinstance(text, str) and text.strip() else None
+
+    junk = junk_rows(
+        [
+            JunkLine(
+                number(line, "quantity", parse_quantity),
+                number(line, "rate", parse_money),
+                number(line, "amount", parse_money),
+                text_of(line, "hsn_sac"),
+                text_of(line, "description"),
+            )
+            for line in lines
+        ],
+        taxable=taxable,
+        grand=grand,
+    )
+    return [line for position, line in enumerate(lines) if position not in junk]
 
 
 def _pick_totals(
@@ -702,13 +737,101 @@ def _pick_totals(
                 return False
         return True
 
-    choices = [choice for choice in rank_totals(doc, _lines_for_sum(lines)) if fits(choice)]
+    solver_lines = _lines_for_sum(lines)
+
+    def retagged() -> _TotalsPick | None:
+        """Fix B1: two values tagged taxable and no tax read: one may be the tax.
+
+        Every other taxable value is offered as IGST, and (exact to the paisa) as an
+        equal CGST + SGST pair, limited by the state rule when known. The pick holds
+        only with one best combination of at least ``MIN_TOTALS_SCORE``; IGST against
+        CGST + SGST on equal score settles nothing."""
+
+        taxable_read = candidates("taxable_total")
+        if len(taxable_read) < 2 or any(read[name] for name in taxes):
+            return None
+        # A subtotal row beside the items would spoil the sum of the line amounts.
+        retag_lines = _lines_for_sum(
+            _lines_without_junk(lines, taxable_read, candidates("grand_total"))
+        )
+        igst_offer = list(taxable_read) if interstate is not False else []
+        halves: dict[Decimal, Decimal] = {}
+        if interstate is not True:
+            for value in taxable_read:
+                half = (value / 2).quantize(Decimal("0.01"))
+                if half > 0 and half * 2 == value:
+                    halves.setdefault(half, value)
+        trial = DocumentNumbers(
+            taxable=Num(None),
+            cgst=Num(None),
+            sgst=Num(None),
+            igst=Num(None),
+            grand_total=num("grand_total"),
+            taxable_candidates=taxable_read,
+            grand_candidates=candidates("grand_total"),
+            tax_candidates={"cgst": list(halves), "sgst": list(halves), "igst": igst_offer},
+            interstate=interstate,
+        )
+
+        def source(choice: TotalsChoice) -> dict[str, tuple[Decimal, Decimal]] | None:
+            used: dict[str, tuple[Decimal, Decimal]] = {}
+            if choice.igst is not None and choice.igst in igst_offer:
+                used["igst_total"] = (choice.igst, choice.igst)
+            if choice.cgst is not None and choice.cgst == choice.sgst and choice.cgst in halves:
+                used["cgst_total"] = (choice.cgst, halves[choice.cgst])
+                used["sgst_total"] = (choice.cgst, halves[choice.cgst])
+            expected = sum(
+                1 for value in (choice.cgst, choice.sgst, choice.igst) if value is not None
+            )
+            if not used or len(used) != expected:
+                return None
+            if any(origin == choice.taxable for _value, origin in used.values()):
+                return None
+            return used
+
+        options = [
+            (choice, used)
+            for choice in rank_totals(trial, retag_lines)
+            if choice.taxable in taxable_read
+            and choice.grand in read["grand_total"]
+            and (used := source(choice)) is not None
+        ]
+        if not options:
+            return None
+        if interstate is None:
+            # The same tax total as IGST and as CGST + SGST is a tie: the equal halves are
+            # built by the offer, not read, so they are no evidence for the split.
+            shapes: dict[tuple[Decimal, Decimal, Decimal], set[bool]] = {}
+            for choice, _used in options:
+                if choice.score < MIN_TOTALS_SCORE:
+                    continue
+                total = (choice.cgst or Decimal(0)) + (choice.sgst or Decimal(0))
+                total += choice.igst or Decimal(0)
+                shapes.setdefault((choice.taxable, choice.grand, total), set()).add(
+                    choice.igst is not None
+                )
+            if any(len(kinds) > 1 for kinds in shapes.values()):
+                return None
+        top = max(choice.score for choice, _used in options)
+        winning = {choice: used for choice, used in options if choice.score == top}
+        if top < MIN_TOTALS_SCORE or len(winning) != 1:
+            return None
+        (won, used_tax), *_ = winning.items()
+        conflicting = {name for name, values in read.items() if len(values) > 1}
+        values = _choice_values(won)
+        return _TotalsPick(
+            values=MappingProxyType({name: values[name] for name in conflicting}),
+            proven=frozenset(),
+            retagged=MappingProxyType(used_tax),
+        )
+
+    choices = [choice for choice in rank_totals(doc, solver_lines) if fits(choice)]
     if not choices:
-        return None
+        return retagged()
     best = max(choice.score for choice in choices)
     winners = {choice for choice in choices if choice.score == best}
     if best < MIN_TOTALS_SCORE or len(winners) != 1:
-        return None
+        return retagged()
     chosen = _choice_values(winners.pop())
     conflicting = {name for name, values in read.items() if len(values) > 1}
     return _TotalsPick(
@@ -871,9 +994,21 @@ def check_reading(
                 # None of this tax's readings fits the invoice's arithmetic.
                 dropped["conflict"] += len(group)
                 continue
-            dropped["conflict"] += sum(1 for entry in group if entry.value != picked)
+            retag_sources = {origin for _value, origin in pick.retagged.values()}
+            if name == "taxable_total" and pick.retagged:
+                dropped["retagged_tax"] += sum(1 for entry in group if entry.value in retag_sources)
+                dropped["conflict"] += sum(
+                    1
+                    for entry in group
+                    if entry.value != picked and entry.value not in retag_sources
+                )
+            else:
+                dropped["conflict"] += sum(1 for entry in group if entry.value != picked)
             group = [entry for entry in group if entry.value == picked]
-            if not (arithmetic_proof and name in pick.proven):
+            # A retagged pick closes the invoice's own sum, so with the switch on it needs
+            # no independent reader either (it stays an AI value for a person to check).
+            backed = name in pick.proven or bool(pick.retagged)
+            if not (arithmetic_proof and backed):
                 resolved.add((name, picked))
         elif name not in MULTI_FIELDS and len({entry.value for entry in group}) > 1:
             chosen = _resolve_conflict(name, group, ocr)
@@ -891,6 +1026,21 @@ def check_reading(
                 continue
             seen.add(entry.value)
             fields.append(entry)
+    if pick is not None and pick.retagged:
+        # Fix B1: the value read as a second taxable total is the tax the sum needs.
+        for tax_name, (tax_value, origin) in pick.retagged.items():
+            source = next(entry for entry in by_name["taxable_total"] if entry.value == origin)
+            fields.append(
+                replace(
+                    source,
+                    name=tax_name,
+                    kind=FIELD_KINDS[tax_name],
+                    value=tax_value,
+                    text=source.text if tax_value == origin else format(tax_value, "f"),
+                )
+            )
+            if not arithmetic_proof:
+                resolved.add((tax_name, tax_value))
 
     # GST structure: the tax type must follow the supplier and buyer states.
     supplier_state = _state(next((f.value for f in fields if f.name == "supplier_gstin"), None))

@@ -25,6 +25,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
+from reconbench_core.align import shared_product_word
 from reconbench_core.extraction.consensus import (
     LINE_VALUE_KINDS,
     VALUE_KINDS,
@@ -274,11 +275,112 @@ def _line_rows(document: Document) -> list[dict[str, object]]:
     return rows
 
 
+LINES_VS_TAXABLE = "lines_vs_taxable"
+FILL_REASON = "filled_from_ai_line:" + LINES_VS_TAXABLE
+_FILL_FIELDS = ("quantity", "received_qty", "uom")
+
+
+def _fill_source_lines(check: VisionCheck, doc_type: DocType) -> tuple[AcceptedLine, ...]:
+    """AI lines the merge left out only because the line amounts missed the taxable total.
+
+    A line with any other mark (``page_conflict``, ``line_arithmetic``, ...) or on a page of
+    another document is not a source."""
+
+    foreign = {
+        item.page for item in check.page_kinds if item.kind in _FOREIGN_PAGES.get(doc_type, ())
+    }
+    return tuple(
+        line
+        for line in check.lines
+        if line.check_failed == (LINES_VS_TAXABLE,) and line.page not in foreign
+    )
+
+
+def _fill_empty_fields(
+    ocr_lines: Sequence[DocLine], sources: Sequence[DocLine], policy: MergePolicy
+) -> tuple[tuple[DocLine, ...], list[CrossCheck]]:
+    """The rules lines, with an empty field filled from the one AI line that pairs with it.
+
+    The rules lines stay the base: amounts, rates and descriptions are never replaced. An
+    AI line pairs with a rules line when the rates are equal and either the amounts are
+    equal or the descriptions share a product word; a rules line with no rate needs both an
+    equal amount and a shared product word. A pairing counts only when neither side has
+    another partner. A field that holds a value is never overwritten."""
+
+    pairs: set[tuple[int, int]] = set()
+    for i, source in enumerate(sources):
+        rate, amount = _plain(source.rate), _plain(source.amount)
+        for j, line in enumerate(ocr_lines):
+            same_amount = amount is not None and amount == _plain(line.amount)
+            words = shared_product_word(
+                str(_plain(source.description) or ""), str(_plain(line.description) or "")
+            )
+            if _plain(line.rate) is None:
+                # The rules read no rate to compare: equal amount and a shared product
+                # word are both needed.
+                if same_amount and words:
+                    pairs.add((i, j))
+            elif rate is not None and _plain(line.rate) == rate and (same_amount or words):
+                pairs.add((i, j))
+    filled: dict[int, dict[str, FieldValue[Any]]] = {}
+    checks: list[CrossCheck] = []
+    for i, j in sorted(pairs, key=lambda pair: (pair[1], pair[0])):
+        if sum(1 for p in pairs if p[0] == i) != 1 or sum(1 for p in pairs if p[1] == j) != 1:
+            continue
+        line, source = ocr_lines[j], sources[i]
+        for name in _FILL_FIELDS:
+            ai_value = getattr(source, name)
+            ocr_value = getattr(line, name)
+            if ai_value is None or _plain(ai_value) in (None, ""):
+                continue
+            if ocr_value is not None and _plain(ocr_value) not in (None, ""):
+                continue
+            filled.setdefault(j, {})[name] = _from_ai(ai_value, policy)
+            checks.append(
+                CrossCheck(
+                    f"line:{line.line_no}:{name}",
+                    "ai_only",
+                    _text(_plain(ai_value)),
+                    None,
+                    FILL_REASON,
+                )
+            )
+    merged = tuple(
+        line.model_copy(update=filled.get(position, {})) for position, line in enumerate(ocr_lines)
+    )
+    return merged, checks
+
+
+ZERO_TAXABLE_REASON = "zero_taxable_unconfirmed"
+
+
+def _zero_taxable_unconfirmed(
+    header_update: Mapping[str, Any], cross_checks: Sequence[CrossCheck]
+) -> bool:
+    """The merge would keep an OCR taxable total of exactly 0 beside a positive grand total."""
+
+    if not any(
+        item.field == "header:taxable_total" and item.outcome == "ocr_kept" for item in cross_checks
+    ):
+        return False
+    taxable, grand = (
+        _plain(header_update.get("taxable_total")),
+        _plain(header_update.get("grand_total")),
+    )
+    if not isinstance(taxable, Decimal) or not isinstance(grand, Decimal):
+        return False
+    return taxable == 0 and grand > 0
+
+
 def _merge_lines(
-    ocr: Document, ai: Document, check: VisionCheck, policy: MergePolicy
+    ocr: Document,
+    ai: Document,
+    check: VisionCheck,
+    policy: MergePolicy,
+    fill: Sequence[DocLine] = (),
 ) -> tuple[tuple[DocLine, ...], list[CrossCheck]]:
     if not ai.lines:
-        return tuple(
+        kept = tuple(
             line.model_copy(
                 update={
                     name: _from_ocr(value)
@@ -287,7 +389,10 @@ def _merge_lines(
                 }
             )
             for line in ocr.lines
-        ), []
+        )
+        if fill:
+            return _fill_empty_fields(kept, fill, policy)
+        return kept, []
     paired = align_lines(_line_rows(ocr), check.lines)
     ocr_by_no = {line.line_no: line for line in ocr.lines}
     names = [name for name in DocLine.model_fields if name not in _NOT_FIELDS]
@@ -374,12 +479,36 @@ def merge_readings(
         header_update[name] = value
         if cross is not None:
             cross_checks.append(cross)
-    lines, line_checks = _merge_lines(ocr, ai, usable, policy)
+    fill: tuple[DocLine, ...] = ()
+    if not ai.lines and (sources := _fill_source_lines(check, doc_type)):
+        numbered = tuple(replace(line, index=n) for n, line in enumerate(sources, start=1))
+        fill = vision_document(
+            replace(check, fields=(), lines=numbered),
+            doc_type,
+            buyer_entities=buyer_entities,
+            gst_rates=gst_rates,
+        ).lines
+    lines, line_checks = _merge_lines(ocr, ai, usable, policy, fill)
     cross_checks.extend(line_checks)
 
+    base_extras = {**ocr.header.extras, **ai.header.extras}
+    review_fields = list(base_extras.get("review_fields", []))
+    if _zero_taxable_unconfirmed(header_update, cross_checks):
+        # An OCR taxable of 0 beside a positive grand total is a reading of an empty
+        # column, not a total: it is not kept (tax fields are not guarded: 0 tax is real).
+        header_update["taxable_total"] = None
+        if "taxable_total" not in review_fields:
+            review_fields.append("taxable_total")
+        cross_checks = [
+            replace(item, reason=ZERO_TAXABLE_REASON)
+            if item.field == "header:taxable_total" and item.outcome == "ocr_kept"
+            else item
+            for item in cross_checks
+        ]
+
     extras = {
-        **ocr.header.extras,
-        **ai.header.extras,
+        **base_extras,
+        **({"review_fields": review_fields} if review_fields else {}),
         "reading_policy": policy.name,
         CROSS_CHECK_KEY: [item.as_dict() for item in cross_checks],
         OCR_READING_KEY: {
