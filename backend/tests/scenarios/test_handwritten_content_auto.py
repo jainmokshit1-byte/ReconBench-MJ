@@ -906,3 +906,57 @@ def test_a_mixed_formatting_and_look_alike_repair_stays_suggested() -> None:
         {"rule": "slash_read_as_1", "before": "y", "after": d4.PO_NO},
     ]
     _assert_suggested(_run(invoice=_invoice([_typed("po", d4.PO_NO, steps=steps)])))
+
+
+# --- a repaired reading that ties with a clean reading (D-024 B3h amendment) ---------------------
+
+_DIGIT_REPAIR = [{"rule": "slash_read_as_1", "before": "PO/26-27/O8-O81", "after": d4.PO_NO}]
+
+
+def _tie_refs(repaired_number: str = d4.PO_NO, *, clean: bool = True) -> list[dict[str, Any]]:
+    repaired = _typed("po", repaired_number, steps=_DIGIT_REPAIR)
+    return [d4._ref("po", d4.PO_NO), repaired] if clean else [repaired]
+
+
+def test_a_repaired_reading_agreeing_with_a_clean_reading_promotes_the_link() -> None:
+    _assert_promoted(_run(invoice=_invoice(_tie_refs())), LinkType.INV_PO)
+
+
+def test_a_repaired_reading_with_another_number_than_the_clean_one_stays_suggested() -> None:
+    results = _run(invoice=_invoice(_tie_refs(PO2_NO)))
+    assert _inv_links(results)
+    _assert_suggested(results)
+
+
+def test_a_repaired_reading_alone_stays_suggested() -> None:
+    results = _run(invoice=_invoice(_tie_refs(clean=False)))
+    assert _inv_links(results)
+    _assert_suggested(results)
+
+
+def test_a_repaired_reading_tie_with_the_policy_off_stays_suggested() -> None:
+    results = _run(invoice=_invoice(_tie_refs()), config=OFF)
+    assert _inv_links(results)
+    _assert_suggested(results)
+
+
+def test_a_repaired_reading_tie_with_a_competing_po_stays_suggested() -> None:
+    twin = _po(3, _po_doc(PO2_NO))
+    results = _run(invoice=_invoice(_tie_refs()), extra_pos=[twin])
+    _assert_suggested(results)
+
+
+def test_canonical_refs_cases() -> None:
+    from reconbench_core.mapping.links import _canonical, _canonical_refs
+
+    number = _canonical(d4.PO_NO)
+    formatting = [{"rule": "po_prefix", "before": "x", "after": d4.PO_NO}]
+    # no repaired reading: unchanged (formatting repairs count as clean)
+    clean_only = _invoice([d4._ref("po", d4.PO_NO), _typed("po", d4.PO_NO, steps=formatting)])
+    assert _canonical_refs(clean_only, "po") == {number}
+    assert _canonical_refs(clean_only, "grn") == set()
+    # repaired + clean with the same number: the clean set
+    assert _canonical_refs(_invoice(_tie_refs()), "po") == {number}
+    # repaired number not among the clean ones, or no clean one: None
+    assert _canonical_refs(_invoice(_tie_refs(PO2_NO)), "po") is None
+    assert _canonical_refs(_invoice(_tie_refs(clean=False)), "po") is None

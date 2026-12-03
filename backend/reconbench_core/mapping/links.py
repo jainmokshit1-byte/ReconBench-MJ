@@ -1968,18 +1968,25 @@ _FORMATTING_REPAIRS = frozenset(
 def _canonical_refs(document: Document, ref_type: str) -> set[str] | None:
     """Canonical numbers of the typed handwritten references of one type.
 
-    ``None`` when any reference was repaired by a rule that is not a formatting rule.
+    A clean reference has no repair step or only formatting repairs. A repaired one has a step
+    that is not a formatting rule (a digit repair). A digit repair never adds a number: with
+    no repaired reference the clean numbers are returned; with repaired ones the clean numbers
+    are returned only when there is a clean reference and every repaired reference's canonical
+    number is among them (a repaired reading tie, D-024 B3h). Otherwise ``None``.
     """
 
-    refs = _typed_refs(document, ref_type)
-    for ref in refs:
+    clean: set[str] = set()
+    repaired: set[str] = set()
+    for ref in _typed_refs(document, ref_type):
         steps = ref.get("steps") or ()
-        if any(
+        is_repaired = any(
             not isinstance(step, Mapping) or step.get("rule") not in _FORMATTING_REPAIRS
             for step in steps
-        ):
-            return None
-    return {_canonical(str(ref["normalised"])) for ref in refs}
+        )
+        (repaired if is_repaired else clean).add(_canonical(str(ref["normalised"])))
+    if repaired and (not clean or not repaired <= clean):
+        return None
+    return clean
 
 
 def _promote_handwritten_content(
@@ -1997,7 +2004,8 @@ def _promote_handwritten_content(
     invoice without printed PO references, so a typed reference is its only source.
     A GRN is named by canonical equality or by its short ``MM-NNN`` form, only when exactly
     one supplier GRN matches; a PO only by canonical equality. A typed reference repaired by a
-    rule other than a formatting rule is no reading at all. ``_link_proved`` must hold, which
+    rule other than a formatting rule is no reading at all; it may only agree with a clean
+    reading of the same canonical number (``_canonical_refs``). ``_link_proved`` must hold, which
     includes that the content alone, ignoring every number, picks this PO among all open POs
     of the supplier. Nothing is created and a rejected pair is never promoted. Updates
     ``output`` in place and returns the keys of the promoted links.
