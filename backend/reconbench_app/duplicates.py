@@ -28,7 +28,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from reconbench_core.normalize import canonicalize_document_number, financial_year
-from reconbench_core.recon.engine import _duplicate_number_key as duplicate_number_key
+from reconbench_core.normalize.trust import lookalike_key as duplicate_number_key
 from reconbench_core.schema import DocType, Document
 from sqlalchemy.engine import Connection, RowMapping
 

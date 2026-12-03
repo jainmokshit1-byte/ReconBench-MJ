@@ -25,6 +25,7 @@ from enum import StrEnum
 
 from reconbench_core.extraction.header import norm
 from reconbench_core.extraction.layout import PageLayout, PageSource, TextLine, typical_height
+from reconbench_core.normalize.trust import page_split_unconfirmed
 from reconbench_core.schema import DocType, Document
 
 
@@ -260,8 +261,7 @@ def split_unconfirmed(document: Document) -> bool:
     Until then it is never verified, never linked automatically and never Matched.
     """
 
-    marker = document.header.extras.get("page_split")
-    return isinstance(marker, dict) and marker.get("state") != "confirmed"
+    return page_split_unconfirmed(document)
 
 
 def text_page_types(contents: Sequence[str]) -> tuple[PageType | None, ...]:

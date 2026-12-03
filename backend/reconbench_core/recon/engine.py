@@ -20,6 +20,11 @@ from reconbench_core.normalize import (
     normalize_uom,
     validate_gstin,
 )
+from reconbench_core.normalize.trust import (
+    checked_by_a_person as _checked_by_a_person,
+)
+from reconbench_core.normalize.trust import lookalike_key
+from reconbench_core.normalize.trust import read_by_ai as _read_by_ai
 from reconbench_core.recon.registry import check_definition, rules_hash
 from reconbench_core.recon.types import (
     ReconciliationConfig,
@@ -38,8 +43,6 @@ from reconbench_core.schema import (
     DocLine,
     DocType,
     Document,
-    FieldOrigin,
-    FieldSource,
     FieldValue,
     FieldVerification,
     InvoiceHeader,
@@ -70,9 +73,6 @@ _SPLIT_TAX_RATE_TOLERANCE = Decimal("0.05")
 _SPREAD_FREIGHT_MAX_SHARE = Decimal("0.05")
 _FREIGHT_WORDS = ("freight", "courier", "shipping")
 _ACTIVE_LINK_STATES = {LinkState.AUTO, LinkState.CONFIRMED, LinkState.SUGGESTED}
-_DUPLICATE_NUMBER_LOOKALIKE_FOLD = str.maketrans(
-    {"O": "0", "I": "1", "L": "1", "|": "1", "S": "5", "B": "8", "Z": "2"}
-)
 
 
 @dataclass
@@ -165,23 +165,6 @@ def _field_values(document: Document) -> tuple[tuple[str, FieldValue[object]], .
         if isinstance(value := getattr(line, name), FieldValue)
     )
     return tuple(values)
-
-
-def _read_by_ai(field: FieldValue[object]) -> bool:
-    # The same rule as for references (PD-2a): its origin or its source says AI.
-    return field.origin is FieldOrigin.AI or field.source is FieldSource.AI
-
-
-def _checked_by_a_person(field: FieldValue[object]) -> bool:
-    """A value a person verified, or typed in as a correction (PD-2b), or a value read by
-    AI that the system verified because the OCR reading of the same file read the same
-    (D-016: two independent readers agree)."""
-
-    return (
-        field.verification is FieldVerification.USER
-        or (field.source is FieldSource.MANUAL and not _read_by_ai(field))
-        or (field.verification is FieldVerification.SYSTEM_CHECK and _read_by_ai(field))
-    )
 
 
 def _gate_confidence(document: Document) -> Decimal | None:
@@ -517,11 +500,6 @@ def _proof_gaps(
     return tuple(gaps)
 
 
-def _duplicate_number_key(value: str) -> str:
-    folded = value.upper().translate(_DUPLICATE_NUMBER_LOOKALIKE_FOLD)
-    return canonicalize_document_number(folded)
-
-
 def _line_amounts_fingerprint(document: Document) -> tuple[Decimal, ...] | None:
     amounts = [_line_amount(line) for line in document.lines]
     if not amounts or any(amount is None for amount in amounts):
@@ -724,7 +702,7 @@ def _duplicate_map(
         while candidate_history and candidate_history[0][0] < cutoff:
             candidate_history.popleft()
 
-        invoice_no = _duplicate_number_key(_doc_no(invoice.document))
+        invoice_no = lookalike_key(_doc_no(invoice.document))
         line_amounts = _line_amounts_fingerprint(invoice.document)
         if invoice.document_id not in exact:
             for _prior_date, prior_total, prior_no, prior_amounts, prior_id in candidate_history:
