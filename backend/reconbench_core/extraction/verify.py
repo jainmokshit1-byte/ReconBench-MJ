@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 
+from reconbench_core.normalize.numbers import discount_percent
+
 CENT = Decimal("0.01")
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -180,6 +182,26 @@ def solve_line(line: LineNumbers, *, rounds: int = 4) -> LineNumbers:
         q, r, a, s = line.quantity, line.rate, line.amount, line.subtotal
         adjust = _adjustments(line)
         adjustments_ok = all(num.verified or not num.known for num in (line.freight, line.discount))
+
+        # KI-025: a discount printed as a percent. qty x rate x (1 - d/100) closes to the
+        # amount within Rs 1 while the rupee reading does not (and the two readings are
+        # not both plausible), so the four numbers confirm each other. Values are not changed.
+        if (
+            line.discount.known
+            and not line.freight.known
+            and not (q.verified and r.verified and a.verified and line.discount.verified)
+            and discount_percent(
+                q.value,
+                r.value,
+                a.value,
+                abs(line.discount.value or ZERO),
+                within=lambda actual, expected: abs(actual - expected) <= ONE,
+            )
+            is not None
+        ):
+            changed |= _confirm(
+                q, r, a, line.discount, note="qty x rate x (1 - discount %) = amount"
+            )
 
         # extended = amount + taxes
         if line.extended.known and line.taxes and all(t.known for t in line.taxes):

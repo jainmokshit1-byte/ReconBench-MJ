@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 
 _CURRENCY_PREFIX = re.compile(r"^(?:₹|INR(?=\s|[\d(])|RS\.?(?=\s|[\d(]))\s*", re.IGNORECASE)
@@ -108,3 +109,41 @@ def format_indian_number(value: Decimal | int, *, decimal_places: int | None = N
 
     suffix = f".{fraction}" if separator else ""
     return f"{sign}{integer}{suffix}"
+
+
+DISCOUNT_PERCENT_MAX_GAP = Decimal("1")
+_HUNDRED = Decimal("100")
+
+
+def discount_percent(
+    quantity: Decimal | None,
+    rate: Decimal | None,
+    amount: Decimal | None,
+    discount: Decimal | None,
+    *,
+    within: Callable[[Decimal, Decimal], bool],
+) -> Decimal | None:
+    """KI-025: the discount as a percent, when only that reading closes the line.
+
+    Quantity, rate, amount and discount are all read and positive, ``0 < discount < 100``,
+    ``quantity x rate x (1 - discount/100)`` closes to the amount within Rs 1 and ``within``,
+    and the rupee reading ``quantity x rate - discount`` does not close. The two readings
+    must also sit more than twice the gap apart (they meet near quantity x rate = 100), so
+    a line both readings could explain stays a rupee line. Returns the percent or None.
+    """
+
+    if quantity is None or rate is None or amount is None or discount is None:
+        return None
+    if quantity <= 0 or rate <= 0 or amount <= 0 or not 0 < discount < _HUNDRED:
+        return None
+    gross = quantity * rate
+    by_percent = gross * (1 - discount / _HUNDRED)
+    by_rupees = gross - discount
+    gap = DISCOUNT_PERCENT_MAX_GAP
+    if abs(amount - by_percent) > gap or not within(amount, by_percent):
+        return None
+    if abs(amount - by_rupees) <= gap or within(amount, by_rupees):
+        return None
+    if abs(by_percent - by_rupees) <= 2 * gap:
+        return None
+    return discount

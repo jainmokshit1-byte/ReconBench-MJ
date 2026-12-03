@@ -10,6 +10,7 @@ from typing import Any
 from reconbench_core.normalize import (
     DEFAULT_CHARGE_KEYWORDS,
     classify_line_type,
+    discount_percent,
     normalize_uom,
     parse_date,
     parse_decimal,
@@ -763,7 +764,17 @@ def arithmetic_failures(
         if quantity is not None and rate is not None and amount is not None:
             checks_run = True
             expected = quantity * rate - (discount or Decimal("0"))
-            if abs(expected - amount) > Decimal("1"):
+            if (
+                abs(expected - amount) > Decimal("1")
+                and discount_percent(
+                    quantity,
+                    rate,
+                    amount,
+                    discount,
+                    within=lambda actual, closing: abs(actual - closing) <= Decimal("1"),
+                )
+                is None
+            ):
                 failures.append(f"line {line_no} amount")
 
     amounts = [amount for *_rest, amount in lines if amount is not None]

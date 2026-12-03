@@ -6,7 +6,11 @@ from reconbench_core.normalize.gstin import (
     calculate_gstin_checksum,
     validate_gstin,
 )
-from reconbench_core.normalize.numbers import format_indian_number, parse_decimal
+from reconbench_core.normalize.numbers import (
+    discount_percent,
+    format_indian_number,
+    parse_decimal,
+)
 from reconbench_core.normalize.text import (
     DEFAULT_CHARGE_KEYWORDS,
     NormalizedItem,
@@ -30,6 +34,7 @@ __all__ = [
     "canonicalize_document_number",
     "canonicalize_po_number",
     "classify_line_type",
+    "discount_percent",
     "financial_year",
     "format_indian_number",
     "normalize_item_text",

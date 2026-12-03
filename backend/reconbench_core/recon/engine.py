@@ -14,6 +14,7 @@ from reconbench_core.align import AlignmentResult, align_lines
 from reconbench_core.extraction.pages import split_unconfirmed
 from reconbench_core.normalize import (
     canonicalize_document_number,
+    discount_percent,
     financial_year,
     normalize_item_text,
     normalize_uom,
@@ -968,6 +969,35 @@ def _line_freight(line: DocLine) -> Decimal | None:
     return freight if freight.is_finite() else None
 
 
+def _percent_discount(line: DocLine, arithmetic_rule: Tolerance) -> Decimal | None:
+    """KI-025: the line's discount as a percent, only when that reading alone closes it.
+
+    Uses the line's own quantity, rate, amount and discount (see ``discount_percent``). A
+    line with freight is left alone. Arithmetic only: it never sets a value or lifts a review.
+    """
+
+    if _line_freight(line) is not None:
+        return None
+    return discount_percent(
+        _line_qty(line),
+        _field_decimal(line, "rate"),
+        _field_decimal(line, "amount"),
+        _field_decimal(line, "discount"),
+        within=lambda actual, expected: _tolerance_pass(actual, expected, arithmetic_rule),
+    )
+
+
+def _discount_evidence(found: dict[str, set[str]] | None) -> dict[str, Any] | None:
+    """Audit evidence for header checks that used a percent discount (one value, or a list)."""
+
+    if not found:
+        return None
+    return {
+        key: next(iter(values)) if len(values) == 1 else sorted(values)
+        for key, values in sorted(found.items())
+    }
+
+
 def _unpriced(work: _LineWork) -> bool:
     """A goods line linked to a PO read without lines: nothing to align it with."""
 
@@ -1185,6 +1215,8 @@ def _spread_freight_shares(
         amount = _line_amount(line)
         if quantity is None or rate is None or amount is None:
             continue
+        if _percent_discount(line, tolerance) is not None:
+            continue
         base = quantity * rate - (_field_decimal(line, "discount") or _ZERO)
         if _tolerance_pass(amount, base, tolerance):
             continue
@@ -1230,6 +1262,7 @@ def _apply_financial_checks(
     for work in works:
         works_by_invoice.setdefault(work.invoice.document_id, []).append(work)
     expected_by_invoice: dict[UUID, Decimal] = {}
+    discount_by_invoice: dict[UUID, dict[str, set[str]]] = {}
     payable_by_invoice: dict[UUID, Decimal] = {}
     risk_by_invoice: dict[UUID, Decimal] = {}
     risk_gst_by_invoice: dict[UUID, Decimal] = {}
@@ -1484,10 +1517,49 @@ def _apply_financial_checks(
                 invoice_rate = _invoice_net_rate(
                     work.line, freight_shares.get(work.line.line_no, _ZERO)
                 )
+                rate_rule = _rule(config, "unit_rate", invoice.vendor_id, work.line)
+                # KI-025: a discount printed as a percent, proven by the line's own numbers.
+                # The PO is valued at its net price only for an invoice line whose own percent
+                # proof holds and whose PO line proves the same; the PO side then comes from
+                # the PO line's printed amount, pro-rated by quantity (the printed percent is
+                # rounded, so rate x (1 - d) would drift by paise). Every other line keeps
+                # the gross-against-gross comparison.
+                discount_evidence: dict[str, object] = {}
+                po_value_override: Decimal | None = None
+                invoice_discount = (
+                    _percent_discount(work.line, arithmetic_rule)
+                    if work.line.line_no not in freight_shares
+                    else None
+                )
+                po_discount = (
+                    _percent_discount(work.po_line, arithmetic_rule)
+                    if invoice_discount is not None
+                    else None
+                )
+                po_printed_quantity = _line_qty(work.po_line)
+                po_printed_amount = _field_decimal(work.po_line, "amount")
+                if (
+                    invoice_discount is not None
+                    and po_discount is not None
+                    and po_rate is not None
+                    and po_printed_quantity is not None
+                    and po_printed_amount is not None
+                ):
+                    po_rate = po_printed_amount / po_printed_quantity
+                    if quantity is not None:
+                        po_value_override = po_printed_amount * quantity / po_printed_quantity
+                    discount_evidence["discount_percent"] = str(invoice_discount)
+                    discount_evidence["po_discount_percent"] = str(po_discount)
+                for key, text in discount_evidence.items():
+                    discount_by_invoice.setdefault(invoice.document_id, {}).setdefault(
+                        key, set()
+                    ).add(str(text))
                 work.po_rate = po_rate
                 work.invoice_rate = invoice_rate
                 if quantity is not None and po_rate is not None:
-                    po_value_at_contract_rate = quantity * po_rate
+                    po_value_at_contract_rate = (
+                        po_value_override if po_value_override is not None else quantity * po_rate
+                    )
                     expected += po_value_at_contract_rate
                     if (
                         invoice.document_id not in exact_duplicate_ids
@@ -1502,7 +1574,6 @@ def _apply_financial_checks(
                             prior_invoice_amount + po_value_at_contract_rate,
                         )
                 if po_rate is not None and invoice_rate is not None:
-                    rate_rule = _rule(config, "unit_rate", invoice.vendor_id, work.line)
                     variance = invoice_rate - po_rate
                     within = _tolerance_pass(invoice_rate, po_rate, rate_rule)
                     if within:
@@ -1525,6 +1596,7 @@ def _apply_financial_checks(
                             actual=invoice_rate,
                             variance=variance,
                             tolerance=rate_rule,
+                            evidence=discount_evidence or None,
                         ),
                         reason,
                     )
@@ -1697,6 +1769,16 @@ def _apply_financial_checks(
                 share = freight_shares.get(line.line_no)
                 if share is not None:
                     expected_amount += share
+                math_evidence: dict[str, Any] | None = (
+                    {"freight_share": str(share), "freight_total": str(freight_printed)}
+                    if share is not None
+                    else None
+                )
+                line_discount = _percent_discount(line, arithmetic_rule) if share is None else None
+                if line_discount is not None:
+                    # KI-025: the printed discount is a percent of quantity x rate.
+                    expected_amount = quantity * rate * (_ONE - line_discount / _HUNDRED)
+                    math_evidence = {"discount_percent": str(line_discount)}
                 _check_math(
                     header_checks[invoice.document_id],
                     case_reasons[invoice.document_id],
@@ -1705,9 +1787,7 @@ def _apply_financial_checks(
                     amount,
                     expected_amount,
                     arithmetic_rule,
-                    {"freight_share": str(share), "freight_total": str(freight_printed)}
-                    if share is not None
-                    else None,
+                    math_evidence,
                 )
         taxable = _taxable(invoice.document)
         if taxable is not None and line_total_available and invoice.document.lines:
@@ -1750,6 +1830,7 @@ def _apply_financial_checks(
                     taxable,
                     expected,
                     tolerance,
+                    _discount_evidence(discount_by_invoice.get(invoice.document_id)),
                 )
         supplier_state = _gst_state(invoice_gstin)
         buyer_state = _gst_state(buyer_gstin)
@@ -1871,6 +1952,7 @@ def _apply_financial_checks(
                         actual=billed_value,
                         variance=billed_value - po_total,
                         tolerance=tolerance,
+                        evidence=_discount_evidence(discount_by_invoice.get(invoice.document_id)),
                     ),
                     ReasonCode.PO_VALUE_EXCEEDED,
                     header_checks,

@@ -104,7 +104,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 # 10: junk item rows + merged totals tail; 9: duplicate copy page (KI-022); 8: units (KI-021)
-PARSER_VERSION = "phase4-parser-10"
+PARSER_VERSION = "phase4-parser-11"
 _MAX_DISPLAY_NAME = 255
 _READ_CHUNK_BYTES = 64 * 1024
 _CSV_MAPPING_FIELDS = frozenset(
