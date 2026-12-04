@@ -37,6 +37,7 @@ from reconbench_core.extraction.consensus import (
 )
 from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
+    FOREIGN_PAGES,
     VISION_HEADER_FIELDS,
     VISION_REF_FIELDS,
     VISION_TYPE_FIELDS,
@@ -70,20 +71,7 @@ Outcome = Literal["agree", "disagree", "ai_only", "ocr_kept", "person_kept", "oc
 
 _HSN_SHAPE = re.compile(r"\d{4}|\d{6}|\d{8}")
 # Page kinds that belong to another document (MG-11; the S05 page-3 case).
-_FOREIGN_PAGES: Mapping[DocType, frozenset[str]] = {
-    DocType.INVOICE: frozenset(
-        {
-            "credit_note",
-            "debit_note",
-            "purchase_order",
-            "goods_receipt",
-            "delivery_challan",
-            "eway_bill",
-        }
-    ),
-    DocType.PO: frozenset({"invoice", "credit_note", "debit_note", "goods_receipt", "eway_bill"}),
-    DocType.GRN: frozenset({"invoice", "credit_note", "debit_note", "purchase_order", "eway_bill"}),
-}
+_FOREIGN_PAGES = FOREIGN_PAGES
 _NOT_FIELDS = frozenset({"doc_type", "extras", "line_no"})
 
 

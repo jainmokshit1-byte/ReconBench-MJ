@@ -56,7 +56,7 @@ from reconbench_core.extraction.verify import (
     rank_totals,
 )
 from reconbench_core.normalize.gstin import validate_gstin
-from reconbench_core.normalize.numbers import parse_decimal
+from reconbench_core.normalize.numbers import discount_percent, parse_decimal
 from reconbench_core.parsers.parties import (
     buyer_gstins,
     guard_document,
@@ -73,6 +73,30 @@ BOX_SCALE = 1000
 MASK_OVERLAP_PERCENT = 30
 _TOLERANCE = Decimal("1.00")
 _LINE_TOLERANCE = Decimal("0.02")
+_FREIGHT_TOLERANCE = Decimal("0.02")
+"""A per-line freight column must explain the line-sum gap this closely (exact to the paisa)."""
+
+# Page kinds that belong to another document (MG-11; the S05 page-3 case).
+FOREIGN_PAGES: Mapping[DocType, frozenset[str]] = {
+    DocType.INVOICE: frozenset(
+        {
+            "credit_note",
+            "debit_note",
+            "purchase_order",
+            "goods_receipt",
+            "delivery_challan",
+            "eway_bill",
+        }
+    ),
+    DocType.PO: frozenset({"invoice", "credit_note", "debit_note", "goods_receipt", "eway_bill"}),
+    DocType.GRN: frozenset({"invoice", "credit_note", "debit_note", "purchase_order", "eway_bill"}),
+}
+_DOC_KIND_TYPES: Mapping[str, DocType] = {
+    "invoice": DocType.INVOICE,
+    "purchase_order": DocType.PO,
+    "goods_receipt": DocType.GRN,
+}
+_LINE_TAX_CELLS = ("cgst", "sgst", "igst")
 
 FieldKind = Literal["text", "doc_no", "ref", "po_ref", "irn", "date", "money", "gstin", "currency"]
 CellKind = Literal["text", "ref", "number", "money", "rate"]
@@ -886,6 +910,40 @@ def _line_consistent(quantity: object, rate: object, amount: object) -> bool | N
     return abs(quantity * rate - amount) <= tolerance
 
 
+def _percent_discount_closes(
+    quantity: object, rate: object, amount: object, discount: object
+) -> bool:
+    """KI-025 on the AI side: the discount is a percent and only that reading closes the line.
+
+    The rule is :func:`discount_percent` (percent reading within Rs 1 and within the line
+    tolerance of the amount; the rupee reading does not close; the two far apart)."""
+
+    if not all(isinstance(value, Decimal) for value in (quantity, rate, amount, discount)):
+        return False
+    assert isinstance(quantity, Decimal) and isinstance(rate, Decimal)
+    assert isinstance(amount, Decimal) and isinstance(discount, Decimal)
+    tolerance = max(_LINE_TOLERANCE, abs(amount) * Decimal("0.005"))
+    return (
+        discount_percent(
+            quantity,
+            rate,
+            amount,
+            abs(discount),
+            within=lambda actual, expected: abs(actual - expected) <= tolerance,
+        )
+        is not None
+    )
+
+
+def _line_closes(quantity: object, rate: object, amount: object, discount: object) -> bool | None:
+    """Like :func:`_line_consistent`, also accepting a proved percent discount."""
+
+    closes = _line_consistent(quantity, rate, amount)
+    if closes is False and _percent_discount_closes(quantity, rate, amount, discount):
+        return True
+    return closes
+
+
 def _split_tax_rate(values: Mapping[str, object]) -> bool:
     """A line's tax rate that only fits one of two equal CGST/SGST amounts (half the GST rate)."""
 
@@ -1087,11 +1145,19 @@ def check_reading(
         if box is None:
             continue
         cells: list[AcceptedCell] = []
+        percent_discount: AcceptedCell | None = None
         for name, raw in line.cells.items():
             cell_kind = LINE_CELLS.get(name)
             text = raw.strip() if isinstance(raw, str) else ""
             if cell_kind is None or not text or len(text) > _MAX_TEXT:
                 continue
+            if name == "discount" and "%" in text:
+                # A printed percent ("5.000 %"): kept only once the line's own numbers
+                # prove it (below); otherwise it is dropped as before.
+                percent = parse_rate_percent(text)
+                if percent is not None:
+                    percent_discount = AcceptedCell(name, text, percent)
+                    continue
             cell_value = _cell_value(cell_kind, text)
             if name == "uom" and len(text) > _MAX_UOM:
                 cell_value = None  # another column pushed into the unit cell
@@ -1102,6 +1168,17 @@ def check_reading(
                 dropped["gst_type"] += 1
                 continue
             cells.append(AcceptedCell(name, text, cell_value))
+        if percent_discount is not None:
+            proved = _percent_discount_closes(
+                next((c.value for c in cells if c.name == "quantity"), None),
+                next((c.value for c in cells if c.name == "rate"), None),
+                next((c.value for c in cells if c.name == "amount"), None),
+                percent_discount.value,
+            )
+            if proved:
+                cells.append(percent_discount)
+            else:
+                dropped["bad_cell"] += 1
         values = {cell.name: cell.value for cell in cells}
         if not values.keys() & _LINE_CONTENT:
             dropped["empty_line"] += 1
@@ -1133,7 +1210,10 @@ def check_reading(
             cells = [cell for cell in cells if cell.name != "tax_rate"]
         if (
             isinstance(amount, Decimal)
-            and _line_consistent(values.get("quantity"), values.get("rate"), amount) is False
+            and _line_closes(
+                values.get("quantity"), values.get("rate"), amount, values.get("discount")
+            )
+            is False
             and _ocr_consistent_line(ocr, amount)
         ):
             dropped["line_arithmetic"] += 1
@@ -1169,7 +1249,16 @@ def check_reading(
     lines = _drop_junk_rows(fields, lines, dropped)
     lines = _drop_copy_page_lines(candidates, lines, dropped)
 
-    fields, lines, failed = _standalone_checks(fields, lines, as_of)
+    doc_type = ocr.header.doc_type if ocr is not None else _DOC_KIND_TYPES.get(reading.doc_kind)
+    foreign_kinds = (
+        FOREIGN_PAGES[doc_type]
+        if doc_type is not None and doc_type in FOREIGN_PAGES
+        else frozenset({"eway_bill"})
+    )
+    foreign_pages = frozenset(item.page for item in reading.pages if item.kind in foreign_kinds)
+    fields, lines, failed = _standalone_checks(
+        fields, lines, as_of, ocr=ocr, foreign_pages=foreign_pages
+    )
     if resolved:
         fields = [
             replace(entry, check_failed=(*entry.check_failed, "page_conflict"))
@@ -1343,8 +1432,62 @@ def _resolve_conflict(
     return on_page.pop() if len(on_page) == 1 else None
 
 
+def _freight_explains(gap: Decimal, ocr: Document | None) -> bool:
+    """The line-sum gap equals the rules reader's per-line freight column, to the paisa.
+
+    The AI reads no freight cell, so the only source is the rules reading's line ``freight``
+    extras. Either direction counts (taxable above or below the line amounts); the gap must
+    be non-zero and the freight sum must match within :data:`_FREIGHT_TOLERANCE`."""
+
+    if ocr is None:
+        return False
+    total = Decimal("0")
+    for line in ocr.lines:
+        text = line.extras.get("freight")
+        if text is None:
+            continue
+        try:
+            total += Decimal(str(text))
+        except InvalidOperation:
+            return False
+    return total != 0 and abs(abs(gap) - abs(total)) <= _FREIGHT_TOLERANCE
+
+
+def _taxable_is_tax_inclusive(
+    fields: Sequence[AcceptedField], lines: Sequence[AcceptedLine], ocr: Document | None
+) -> bool:
+    """The lines plus their own taxes close on a grand total both readers read.
+
+    Then the lines are tied to a two-reader total and the odd one out is the field filed
+    under ``taxable_total`` (a tax-inclusive total read under the wrong label). Needs one
+    AI grand total equal to the rules reader's, a tax amount on every line, and the sum
+    (plus an AI round-off, if read) within :data:`_TOLERANCE` of the grand total."""
+
+    grands = [entry.value for entry in fields if entry.name == "grand_total"]
+    if len(grands) != 1 or not isinstance(grands[0], Decimal):
+        return False
+    if _ocr_value(ocr, "grand_total") != grands[0]:
+        return False
+    total = Decimal("0")
+    for line in lines:
+        amount = line.value("amount")
+        taxes = [v for name in _LINE_TAX_CELLS if isinstance(v := line.value(name), Decimal)]
+        if not isinstance(amount, Decimal) or not taxes:
+            return False
+        total += amount + sum(taxes, Decimal("0"))
+    round_offs = [entry.value for entry in fields if entry.name == "round_off"]
+    if len(round_offs) == 1 and isinstance(round_offs[0], Decimal):
+        total += round_offs[0]
+    return abs(total - grands[0]) <= _TOLERANCE
+
+
 def _standalone_checks(
-    fields: list[AcceptedField], lines: list[AcceptedLine], as_of: date | None
+    fields: list[AcceptedField],
+    lines: list[AcceptedLine],
+    as_of: date | None,
+    *,
+    ocr: Document | None = None,
+    foreign_pages: frozenset[int] = frozenset(),
 ) -> tuple[list[AcceptedField], list[AcceptedLine], Counter[str]]:
     """Mark (never drop) values that fail a check needing no OCR (WI-BE4)."""
 
@@ -1360,23 +1503,39 @@ def _standalone_checks(
             if entry.name in _TOTALS:
                 field_marks[index].append("totals_arithmetic")
 
+    # Lines on another document's page (an e-way bill, a PO copy) are not this invoice's
+    # lines: they neither enter the sum nor take the mark (the merge leaves them out anyway).
+    own = [index for index, line in enumerate(lines) if line.page not in foreign_pages]
     taxable = totals.get("taxable_total")
-    amounts = [amount for line in lines if isinstance(amount := line.value("amount"), Decimal)]
+    amounts = [
+        amount for index in own if isinstance(amount := lines[index].value("amount"), Decimal)
+    ]
     if (
         taxable is not None
-        and lines
-        and len(amounts) == len(lines)
+        and own
+        and len(amounts) == len(own)
         and abs(sum(amounts, Decimal("0")) - taxable) > _TOLERANCE
     ):
-        for index, entry in enumerate(fields):
-            if entry.name == "taxable_total":
-                field_marks[index].append("lines_vs_taxable")
-        for marks in line_marks:
-            marks.append("lines_vs_taxable")
+        # A check marks only what it proves wrong. Freight column: nothing is wrong. A
+        # taxable total that is really the tax-inclusive total: only that field is wrong.
+        # Otherwise it cannot tell which side is wrong, so the lines stay marked.
+        gap = taxable - sum(amounts, Decimal("0"))
+        if _freight_explains(gap, ocr):
+            pass
+        elif _taxable_is_tax_inclusive(fields, [lines[index] for index in own], ocr):
+            for index, entry in enumerate(fields):
+                if entry.name == "taxable_total":
+                    field_marks[index].append("lines_vs_taxable")
+        else:
+            for index, entry in enumerate(fields):
+                if entry.name == "taxable_total":
+                    field_marks[index].append("lines_vs_taxable")
+            for index in own:
+                line_marks[index].append("lines_vs_taxable")
 
     for index, line in enumerate(lines):
         quantity, rate, amount = line.value("quantity"), line.value("rate"), line.value("amount")
-        if _line_consistent(quantity, rate, amount) is False:
+        if _line_closes(quantity, rate, amount, line.value("discount")) is False:
             line_marks[index].append("line_arithmetic")
 
     if as_of is not None:
