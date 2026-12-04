@@ -532,8 +532,11 @@ def _proof_gaps(
             elif work.link.state is LinkState.AUTO and work.link.handwritten_content_proved:
                 # D-024 B3h: the linker promoted this link because the handwritten number
                 # equals this PO's number AND the invoice's content alone picks exactly this
-                # PO among all open POs of the vendor. Every other leg here still runs on
-                # this PO's own lines, so a misread number cannot get through on its own.
+                # PO among all open POs of the vendor. D-025: or (D-021) the invoice's
+                # handwritten PO and GRN numbers and the GRN's own PO reference name this PO
+                # and GRN, with a verified GSTIN and the total equal to the GRN's. Every other
+                # leg here still runs on this PO's own lines, so a misread number cannot get
+                # through on its own.
                 pass
             elif (
                 not refs_confirmed

@@ -61,6 +61,7 @@ def _run(
     extra_docs: list[MappingDocument] | None = None,
     extra_pos: list[MappingPO] | None = None,
     po_open: bool = True,
+    own_billing: bool = False,
     rejected_po: bool = False,
     config: MappingConfig = ON,
     verify_gstin: bool = True,
@@ -76,7 +77,20 @@ def _run(
     po_doc = po if po is not None else d4._po_document()
     po_source = d4._po(2, po_doc)
     if not po_open:
-        po_source = po_source.model_copy(update={"open_balance": Decimal("0")})
+        # Another document's billing used the whole PO.
+        po_source = po_source.model_copy(
+            update={"open_balance": Decimal("0"), "open_qty_by_line": {1: Decimal("0")}}
+        )
+    if own_billing:
+        # This invoice's own billing used the whole PO: it stays open for this invoice.
+        po_source = po_source.model_copy(
+            update={
+                "open_balance": Decimal("0"),
+                "open_qty_by_line": {1: Decimal("0")},
+                "billed_by_source": {INVOICE_ID: {1: Decimal("2")}},
+                "received_by_source": {GRN_ID: {1: Decimal("2")}},
+            }
+        )
     documents = [invoice_source, d4._source(10, grn_doc), *(extra_docs or [])]
     result = resolve_links(documents, [po_source, *(extra_pos or [])], config)
     return {item.document_id: item for item in result}
@@ -254,6 +268,34 @@ def test_rejected_po_stays_suggested() -> None:
 
 def test_closed_po_stays_suggested() -> None:
     results = _run(po_open=False)
+    assert not any(EVIDENCE in link.evidence for link in _inv_links(results))
+    assert all(link.state is not LinkState.AUTO for link in _inv_links(results))
+
+
+def test_po_used_up_by_this_invoice_alone_still_promotes() -> None:
+    # D-025: the invoice the link is for must not close its own PO (as in D-024 B2).
+    results = _run(own_billing=True)
+    links = _inv_links(results)
+    assert {link.link_type for link in links} == {LinkType.INV_PO, LinkType.INV_GRN}
+    assert all(link.state is LinkState.AUTO and EVIDENCE in link.evidence for link in links)
+
+
+def test_po_used_up_by_another_document_and_this_invoice_stays_suggested() -> None:
+    po_source = d4._po(2, d4._po_document()).model_copy(
+        update={
+            "open_balance": Decimal("0"),
+            "open_qty_by_line": {1: Decimal("-1")},
+            "billed_by_source": {INVOICE_ID: {1: Decimal("1")}, UUID(int=99): {1: Decimal("2")}},
+            "received_by_source": {GRN_ID: {1: Decimal("2")}},
+        }
+    )
+    inv = _verify(
+        d4._invoice([d4._ref("po", d4.PO_NO), d4._ref("grn", "08-072")]),
+        "vendor_gstin",
+        FieldVerification.SYSTEM_CHECK,
+    )
+    documents = [d4._source(1, inv), d4._source(10, d4._grn_document(total="1180"))]
+    results = {item.document_id: item for item in resolve_links(documents, [po_source], ON)}
     assert not any(EVIDENCE in link.evidence for link in _inv_links(results))
     assert all(link.state is not LinkState.AUTO for link in _inv_links(results))
 

@@ -34,6 +34,20 @@ ProofRole = Literal["po", "grn"]
 # Evidence suffix of a link the linker promoted to AUTO because a handwritten PO or GRN number
 # and the invoice's content agree (D-024 B3h). The reconciliation snapshot carries it as a flag.
 HANDWRITTEN_CONTENT_EVIDENCE = "handwritten number and content agree (D-024 B3h)"
+# Evidence suffix of a link pair the linker promoted to AUTO because the invoice's handwritten
+# PO and GRN numbers, its verified GSTIN and total, and the GRN's own PO reference agree (D-021).
+HANDWRITTEN_CROSS_EVIDENCE = "three-way handwritten agreement (D-021)"
+
+
+def handwritten_link_proved(evidence: str | None) -> bool:
+    """The linker proved a handwritten link without a person: D-024 B3h or D-021 (D-025).
+
+    Read only for an AUTO link; a suggested link with either marker is never proved.
+    """
+
+    text = evidence or ""
+    return HANDWRITTEN_CONTENT_EVIDENCE in text or HANDWRITTEN_CROSS_EVIDENCE in text
+
 
 # Letters read for digits: the duplicate check's fold table, unchanged.
 _LOOKALIKE_FOLD = str.maketrans(
@@ -154,6 +168,12 @@ def untrusted_proof_fields(
         fields = _PO_LINE_FIELDS if role == "po" else _grn_quantity_fields(line)
         # A line sent to review as a whole taints every proof value of that line.
         names.extend(
-            f"line {line_no} {name}" for name in fields if listed or _untrusted(getattr(line, name))
+            f"line {line_no} {name}"
+            for name in fields
+            if listed
+            or (
+                _untrusted(getattr(line, name))
+                and not (name == "uom" and _missing(getattr(line, name)))
+            )
         )
     return tuple(names)

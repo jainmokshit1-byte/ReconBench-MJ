@@ -129,8 +129,9 @@ class ReconciliationLink(FrozenModel):
     level: LinkLevel = LinkLevel.HEADER
     line_no: int | None = Field(default=None, ge=1)
     # D-024 B3h: the linker promoted this link to AUTO because a handwritten number equals the
-    # PO's number and the invoice's content alone picks exactly this PO (set by the adapter
-    # from the link's evidence; never by a person).
+    # PO's number and the invoice's content alone picks exactly this PO, or (D-021, D-025)
+    # because the handwritten PO and GRN numbers and the GRN's PO reference agree (set by the
+    # adapter from the link's evidence, ``trust.handwritten_link_proved``; never by a person).
     handwritten_content_proved: bool = False
 
 

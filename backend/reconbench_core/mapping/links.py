@@ -27,7 +27,11 @@ from reconbench_core.normalize import (
     split_glued_units,
     validate_gstin,
 )
-from reconbench_core.normalize.trust import HANDWRITTEN_CONTENT_EVIDENCE, untrusted_proof_fields
+from reconbench_core.normalize.trust import (
+    HANDWRITTEN_CONTENT_EVIDENCE,
+    HANDWRITTEN_CROSS_EVIDENCE,
+    untrusted_proof_fields,
+)
 from reconbench_core.schema import (
     AlignmentState,
     DecimalValue,
@@ -1535,7 +1539,7 @@ def _handwritten_header_links(
     return tuple(links)
 
 
-_CROSS_EVIDENCE = "three-way handwritten agreement (D-021)"
+_CROSS_EVIDENCE = HANDWRITTEN_CROSS_EVIDENCE
 
 
 def _promote_handwritten_cross(
@@ -1574,7 +1578,9 @@ def _promote_handwritten_cross(
             or split_unconfirmed(grn.document)
         ):
             continue
-        if po.document_id in source.rejected_po_ids or not _po_is_open(po):
+        # Open as the PO stood before this invoice's own billing: the invoice the link is for
+        # must not close its own PO (as in D-024 B2). Another document's billing still does.
+        if po.document_id in source.rejected_po_ids or not _po_open_before(po, source.document_id):
             continue
         if po.document_id in grn.rejected_po_ids:
             continue
@@ -1779,6 +1785,31 @@ def _proof_line_numbers(
     return po_used, grn_used
 
 
+_SLASH_READINGS = frozenset("1IL|")
+
+
+def _separators_read_as_one(reference: str, po_no: str) -> bool:
+    """``reference`` is ``po_no`` with one or more "/" read as "1", "I", "l" or "|".
+
+    Same length, every other character equal (case ignored). A reader that drops or adds a
+    character, or changes any digit or letter, gives no match.
+    """
+
+    ref = reference.strip().upper()
+    number = po_no.strip().upper()
+    if not number or len(ref) != len(number) or ref == number:
+        return False
+    misread = 0
+    for read, printed in zip(ref, number, strict=True):
+        if read == printed:
+            continue
+        if printed == "/" and read in _SLASH_READINGS:
+            misread += 1
+            continue
+        return False
+    return misread > 0
+
+
 def _other_reference(
     source: MappingDocument,
     po: MappingPO,
@@ -1796,8 +1827,23 @@ def _other_reference(
 
     po_no = _canonical(_doc_no(po.document))
     document = source.document
-    po_names = {_canonical(ref) for ref in _unique_header_po_refs(document)}
-    po_names |= {_canonical(ref) for _, ref in _line_po_refs(document)}
+    other_po_numbers = {
+        _canonical(_doc_no(other.document))
+        for other in purchase_orders
+        if other.document_id != po.document_id
+    }
+
+    def printed_name(ref: str) -> str:
+        # A printed reference that is this PO's number with a "/" read as "1" names this PO,
+        # unless it is another PO's number as read.
+        if _canonical(ref) not in other_po_numbers and _separators_read_as_one(
+            ref, _doc_no(po.document) or ""
+        ):
+            return po_no
+        return _canonical(ref)
+
+    po_names = {printed_name(ref) for ref in _unique_header_po_refs(document)}
+    po_names |= {printed_name(ref) for _, ref in _line_po_refs(document)}
     po_names |= {_canonical(str(ref["normalised"])) for ref in _typed_refs(document, "po")}
     if po_names - {po_no}:
         return True
@@ -2380,6 +2426,22 @@ def _grn_direct_pairs(
     return _strict_one_to_one_pairs(source, po, config)
 
 
+_SERIAL_TOKEN = re.compile(r"\b\d{8,}\b")
+
+
+def _pairing_text(text: object) -> str:
+    """The normalised description for strict pairing, serial numbers left out.
+
+    A digit run of 8 or more is a serial or batch number printed beside the item (as in
+    ``align``'s spec rule), not the item. Two PO lines that become equal without them make
+    the pairing ambiguous, so it is refused.
+    """
+
+    if not text:
+        return ""
+    return normalize_item_text(_SERIAL_TOKEN.sub(" ", str(text))).description
+
+
 def _strict_one_to_one_pairs(
     source: MappingDocument, po: MappingPO, config: MappingConfig
 ) -> tuple[tuple[int, int, Decimal], ...] | None:
@@ -2396,15 +2458,13 @@ def _strict_one_to_one_pairs(
         return None
     po_by_text: dict[str, list[DocLine]] = {}
     for po_line in po.document.lines:
-        text = _line_value(po_line, "description")
-        key = normalize_item_text(str(text)).description if text else ""
+        key = _pairing_text(_line_value(po_line, "description"))
         if key:
             po_by_text.setdefault(key, []).append(po_line)
     rows: list[tuple[int, int, Decimal]] = []
     received: dict[int, Decimal] = {}
     for line in goods:
-        text = _line_value(line, "description")
-        key = normalize_item_text(str(text)).description if text else ""
+        key = _pairing_text(_line_value(line, "description"))
         targets = po_by_text.get(key, [])
         if not key or len(targets) != 1:
             return None

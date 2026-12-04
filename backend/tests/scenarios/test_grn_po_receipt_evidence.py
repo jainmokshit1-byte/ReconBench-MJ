@@ -164,6 +164,32 @@ def test_a_description_the_po_does_not_have_gives_no_strict_pairing() -> None:
     assert _strict_one_to_one_pairs(_source(grn), _po(_po_doc()), CONFIG) is None
 
 
+def test_serial_numbers_printed_beside_the_item_do_not_break_strict_pairing() -> None:
+    # D-025: a digit run of 8 or more is a serial number, not the item (as in align).
+    grn = _grn_doc(
+        (
+            ("Cotton gloves large 1700132001175 1700132001051", 4, 100),
+            ("Cotton gloves small", 3, 80),
+        )
+    )
+    po = _po(_po_doc(), billed_out=True, received={GRN_ID: {1: Decimal("4"), 2: Decimal("3")}})
+    assert _strict_one_to_one_pairs(_source(grn), po, CONFIG) is not None
+    assert _is_auto(grn, po)
+
+
+def test_a_short_number_in_the_description_still_breaks_strict_pairing() -> None:
+    grn = _grn_doc((("Cotton gloves large 1234567", 4, 100), ("Cotton gloves small", 3, 80)))
+    assert _strict_one_to_one_pairs(_source(grn), _po(_po_doc()), CONFIG) is None
+
+
+def test_po_lines_equal_without_their_serials_make_the_pairing_ambiguous() -> None:
+    doc = _po_doc(
+        (("Cotton gloves large 11112222", 4, 100), ("Cotton gloves large 33334444", 3, 100))
+    )
+    grn = _grn_doc((("Cotton gloves large 11112222", 3, 100),))
+    assert _strict_one_to_one_pairs(_source(grn), _po(doc), CONFIG) is None
+
+
 def test_a_conflicting_item_code_gives_no_strict_pairing() -> None:
     grn = _grn_doc(GOODS)
     po = _po_doc()

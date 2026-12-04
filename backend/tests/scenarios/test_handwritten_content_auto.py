@@ -459,8 +459,20 @@ def test_a_closed_po_stays_suggested() -> None:
     _assert_suggested(_run(po_open=False))
 
 
-def test_a_po_without_a_unit_of_measure_stays_suggested() -> None:
-    results = _run(po=_po_doc(uom=False))
+def test_a_po_without_a_unit_of_measure_is_promoted() -> None:
+    # D-025: a unit the PO never had is nothing to trust; quantity and rate still prove it.
+    _assert_promoted(_run(po=_po_doc(uom=False)), LinkType.INV_PO)
+
+
+def test_a_po_unit_only_the_ai_read_stays_suggested() -> None:
+    doc = _po_doc()
+    line = doc.lines[0]
+    assert line.uom is not None
+    ai_uom = line.uom.model_copy(update={"origin": FieldOrigin.AI, "source": FieldSource.AI})
+    doc = doc.model_copy(
+        update={"lines": (line.model_copy(update={"uom": ai_uom}), *doc.lines[1:])}
+    )
+    results = _run(po=doc)
     assert _inv_links(results)
     _assert_suggested(results)
 
@@ -486,6 +498,50 @@ def test_an_ai_total_without_a_second_reading_stays_suggested() -> None:
     invoice = _ai_field(_invoice([d4._ref("po", d4.PO_NO)]), "grand_total")
     results = _run(invoice=invoice)
     _assert_suggested(results)
+
+
+def _grn_case(printed: str | None, extra_pos: Sequence[MappingPO] = ()) -> dict[UUID, Any]:
+    """A handwritten GRN number on the invoice, plus a printed PO number when given."""
+
+    invoice = _invoice([_typed("grn", GRN_NO)], total="590")
+    if printed is not None:
+        like = invoice.header.doc_no
+        assert like is not None
+        header = invoice.header.model_copy(
+            update={"po_refs": like.model_copy(update={"value": (printed,)})}
+        )
+        invoice = invoice.model_copy(update={"header": header})
+    return _run(invoice=invoice, grn=d4._grn_document(total="590"), extra_pos=extra_pos)
+
+
+def _auto_kinds(results: dict[UUID, Any]) -> set[LinkType]:
+    return {link.link_type for link in _inv_links(results) if link.state is LinkState.AUTO}
+
+
+def test_a_printed_reference_with_each_slash_read_as_one_names_this_po() -> None:
+    # D-025: the reader took the "/" separators for "1"; the number is this PO's.
+    expected = _auto_kinds(_grn_case(None))
+    assert expected
+    assert d4.PO_NO.count("/") == 2
+    _assert_promoted(_grn_case(d4.PO_NO.replace("/", "1")), *expected)
+    _assert_promoted(_grn_case(d4.PO_NO.replace("/", "I", 1)), *expected)
+    _assert_promoted(_grn_case(d4.PO_NO), *expected)
+
+
+@pytest.mark.parametrize("change", ["digit", "shorter", "slash_as_seven"])
+def test_a_printed_reference_with_any_other_difference_names_another_po(change: str) -> None:
+    misread = {
+        "digit": d4.PO_NO.replace("/", "1")[:-1] + ("2" if d4.PO_NO[-1] != "2" else "3"),
+        "shorter": d4.PO_NO.replace("/", "1")[:-1],
+        "slash_as_seven": d4.PO_NO.replace("/", "7"),
+    }[change]
+    _assert_suggested(_grn_case(misread))
+
+
+def test_a_slash_misread_that_is_another_pos_number_names_that_po() -> None:
+    misread = d4.PO_NO.replace("/", "1")
+    other = _po(3, _po_doc(number=misread))
+    _assert_suggested(_grn_case(misread, extra_pos=[other]))
 
 
 def test_a_printed_reference_to_another_po_stays_suggested() -> None:
