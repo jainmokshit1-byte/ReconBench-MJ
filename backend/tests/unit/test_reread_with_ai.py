@@ -23,6 +23,10 @@ WORKSPACE = uuid4()
 DOCUMENT = uuid4()
 VERSION = uuid4()
 ACTOR = ActorContext(WORKSPACE, uuid4(), resolve_effective_role(None))
+PREVIOUS_AI = uuid4()
+BASE = uuid4()
+live_calls: list[dict[str, Any]] = []
+pointed: list[UUID] = []
 
 
 class _Hooks:
@@ -65,6 +69,8 @@ def _service(
     subject: Any = None,
     hooks: bool = True,
     conflict: bool = False,
+    base: Any = None,
+    base_refusal: str | None = None,
 ) -> tuple[IngestionService, _Queue, list[dict[str, Any]], list[dict[str, Any]]]:
     service = object.__new__(IngestionService)
     queue = _Queue()
@@ -83,7 +89,26 @@ def _service(
 
     service._locked_reading_document = locked  # type: ignore[method-assign,assignment]
     vision = ingestion_module.vision
-    monkeypatch.setattr(vision, "live_request", lambda *a, **k: live)
+    live_calls.clear()
+
+    def live_request(*args: Any, **kwargs: Any) -> bool:
+        live_calls.append({"version": args[2], **kwargs})
+        return live
+
+    monkeypatch.setattr(vision, "live_request", live_request)
+    pointed.clear()
+
+    def reread_base(*args: Any) -> Any:
+        if base_refusal is not None:
+            raise IngestionFailure(base_refusal, "refused")
+        return (base, PREVIOUS_AI) if base is not None else (None, None)
+
+    monkeypatch.setattr(IngestionService, "_reread_ai_base", staticmethod(reread_base))
+    monkeypatch.setattr(
+        IngestionService,
+        "_point_document_at_version",
+        staticmethod(lambda *a: pointed.append(a[3]["id"])),
+    )
     monkeypatch.setattr(vision, "load_subject", lambda *a, **k: subject or _subject())
     monkeypatch.setattr(vision, "acknowledge_uncertain", lambda *a, **k: None)
 
@@ -113,7 +138,12 @@ def test_ready_scanned_document_goes_waiting_with_one_new_request(
     assert call["document_version_id"] == VERSION and call["requested_by"] == ACTOR.actor_id
     [audit] = audits
     assert audit["action"] == "document.reading_reread_ai"
-    assert audit["after_state"] == {"reading_state": "waiting"}
+    assert audit["after_state"] == {
+        "reading_state": "waiting",
+        "previous_ai_version_id": None,
+        "base_version_id": str(VERSION),
+    }
+    assert pointed == []
 
 
 @pytest.mark.parametrize("state", ["waiting", "failed"])
@@ -149,3 +179,38 @@ def test_version_mismatch_is_a_conflict(monkeypatch: pytest.MonkeyPatch) -> None
     with pytest.raises(BatchVersionConflict):
         service.reread_with_ai(ACTOR, DOCUMENT, expected_version=1)
     assert queue.calls == []
+
+
+def test_an_ai_read_document_goes_back_to_its_rules_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, queue, audits, waits = _service(monkeypatch, base={"id": BASE})
+    service.reread_with_ai(ACTOR, DOCUMENT, expected_version=1)
+    assert pointed == [BASE]
+    assert live_calls == [{"version": BASE, "finished_runs_end": True}]
+    [call] = queue.calls
+    assert call["document_version_id"] == BASE and call["requested_by"] == ACTOR.actor_id
+    [audit] = audits
+    ids = {"previous_ai_version_id": str(PREVIOUS_AI), "base_version_id": str(BASE)}
+    assert audit["before_state"] == {
+        "reading_state": "ready",
+        "document_version_id": str(VERSION),
+        **ids,
+    }
+    assert audit["after_state"] == {"reading_state": "waiting", **ids}
+
+
+@pytest.mark.parametrize("code", ["REREAD_AI_BASE_UNAVAILABLE", "REREAD_AI_PERSON_EDITS"])
+def test_a_base_refusal_queues_nothing(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    service, queue, audits, waits = _service(monkeypatch, base_refusal=code)
+    assert _code(service) == code
+    assert queue.calls == [] and audits == [] and waits == [] and pointed == []
+
+
+def test_an_ai_read_document_with_the_switch_off_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The document was pointed back before the check; the refusal rolls the transaction back.
+    service, queue, audits, waits = _service(monkeypatch, base={"id": BASE}, targets=False)
+    assert _code(service) == "REREAD_AI_UNAVAILABLE"
+    assert queue.calls == [] and audits == [] and waits == []
