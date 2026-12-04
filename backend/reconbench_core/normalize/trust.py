@@ -166,6 +166,15 @@ def untrusted_proof_fields(
             continue
         listed = f"line {line_no}" in review
         fields = _PO_LINE_FIELDS if role == "po" else _grn_quantity_fields(line)
+        if (
+            role == "po"
+            and _missing(line.quantity)
+            and _missing(line.rate)
+            and not _missing(line.amount)
+        ):
+            # D-026: a PO line ordered by amount alone (a service or lump sum). Its amount is
+            # the proof value; a quantity and rate it never had are nothing to trust.
+            fields = ("description", "amount")
         # A line sent to review as a whole taints every proof value of that line.
         names.extend(
             f"line {line_no} {name}"

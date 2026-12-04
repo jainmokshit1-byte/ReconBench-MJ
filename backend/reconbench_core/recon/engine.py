@@ -404,6 +404,54 @@ def _settled_by_arithmetic(
     return frozenset(settled)
 
 
+def _lump_sum_shape(line: DocLine, amount: Decimal | None) -> bool:
+    """A line billed or ordered by amount alone: an amount, no quantity and no rate."""
+
+    return amount is not None and _line_qty(line) is None and not _field_decimal(line, "rate")
+
+
+def _shared_lump_lines(works: Sequence[_LineWork]) -> frozenset[tuple[UUID, int]]:
+    """PO lines that more than one invoice bills by amount alone (D-026)."""
+
+    billers: dict[tuple[UUID, int], set[UUID]] = {}
+    for work in works:
+        if (
+            work.po is not None
+            and work.po_line is not None
+            and _lump_sum_shape(work.line, _line_amount(work.line))
+        ):
+            key = (work.po.document_id, work.po_line.line_no)
+            billers.setdefault(key, set()).add(work.invoice.document_id)
+    return frozenset(key for key, invoices in billers.items() if len(invoices) > 1)
+
+
+def _lump_sum_proved(
+    work: _LineWork, amount: Decimal | None, shared: frozenset[tuple[UUID, int]]
+) -> bool:
+    """D-026: an amount-only invoice line proved by an amount-only PO line.
+
+    Both lines carry an amount and neither a quantity nor a rate, the amounts are equal within
+    a rupee, the PD-3c lump-sum check passed, and no other invoice bills that PO line by amount.
+    """
+
+    po_line = work.po_line
+    if work.po is None or po_line is None or amount is None:
+        return False
+    if not _lump_sum_shape(work.line, amount):
+        return False
+    po_amount = _field_decimal(po_line, "amount")
+    if po_amount is None or not _lump_sum_shape(po_line, po_amount):
+        return False
+    if (work.po.document_id, po_line.line_no) in shared:
+        return False
+    if abs(amount - po_amount) > _PROOF_ROUNDING:
+        return False
+    return any(
+        check.check_id == "s5.lump_sum" and check.result is CheckOutcome.PASS
+        for check in work.checks
+    )
+
+
 def _proof_gaps(
     invoice: ReconciliationDocument,
     invoice_works: list[_LineWork],
@@ -412,6 +460,7 @@ def _proof_gaps(
     config: ReconciliationConfig,
     proved: Mapping[str, str] | None = None,
     untrusted: Mapping[UUID, tuple[str, ...]] | None = None,
+    shared_lump_lines: frozenset[tuple[UUID, int]] = frozenset(),
 ) -> tuple[str, ...]:
     """Why the invoice's reading is NOT proved by its PO, GRN and own arithmetic.
 
@@ -512,7 +561,13 @@ def _proof_gaps(
             gaps.append(f"{line} PO or GRN itself needs a check")
         quantity = _line_qty(work.line)
         amount = _line_amount(work.line)
-        if quantity is None or amount is None or work.po_rate is None or work.invoice_rate is None:
+        if _lump_sum_proved(work, amount, shared_lump_lines):
+            # D-026: billed by amount alone against a PO line that is an amount alone, the two
+            # equal within a rupee, and no other invoice bills that PO line by amount.
+            pass
+        elif (
+            quantity is None or amount is None or work.po_rate is None or work.invoice_rate is None
+        ):
             gaps.append(f"{line} has no quantity, amount or PO rate")
         else:
             # Fully inside what was ordered and accepted on GRNs (and not billed before).
@@ -3090,6 +3145,7 @@ def evaluate(
         case_reasons,
     )
     result_by_invoice: list[CaseResult] = []
+    shared_lump_lines = _shared_lump_lines(works)
     for invoice in sorted(
         invoices,
         key=lambda item: (
@@ -3229,6 +3285,7 @@ def evaluate(
                 config,
                 proved_values,
                 untrusted_sources,
+                shared_lump_lines,
             )
             if gaps:
                 # Say why, on the first check that still asks for a person.

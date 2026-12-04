@@ -604,3 +604,44 @@ def test_a_line_with_a_discount_is_not_settled() -> None:
 def test_a_value_outside_every_sum_is_never_settled(anchor: str) -> None:
     result = _case(_disagreed(_ai_invoice(), **{anchor: "70"}))
     _assert_not_proved(result, "rests on one unchecked reading")
+
+
+# ---- D-026: a line billed by amount alone against a PO line ordered by amount alone ----------
+
+
+def _lump(document: Document) -> Document:
+    return _line(document, quantity=None, rate=None)
+
+
+def _lump_po(amount: str = "480000") -> Document:
+    return _po(lambda document: _line(_lump(document), amount=Decimal(amount)))
+
+
+def test_an_amount_only_line_equal_to_its_amount_only_po_line_is_proved() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po())
+
+    assert result.status is CaseStatus.MATCHED, _gaps(result)
+    assert _proved(result)
+
+
+def test_an_amount_only_line_against_an_itemised_po_line_is_not_proved() -> None:
+    _assert_not_proved(_case(_ai_invoice(_lump)), "has no quantity, amount or PO rate")
+
+
+def test_amounts_more_than_a_rupee_apart_are_not_proved() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po("479990"))
+
+    _assert_not_proved(result, "has no quantity, amount or PO rate")
+
+
+def test_two_invoices_billing_one_amount_only_po_line_are_not_proved() -> None:
+    other = recon_case._document(recon_case._invoice_xml("INV-2202", 10), DocType.INVOICE)
+    result = _case(_ai_invoice(_lump), po=_lump_po(), extra_invoices=(_lump(other),))
+
+    _assert_not_proved(result, "has no quantity, amount or PO rate")
+
+
+def test_an_amount_only_line_stays_with_a_person_when_the_rule_is_off() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po(), config=ReconciliationConfig())
+
+    _assert_not_proved(result)

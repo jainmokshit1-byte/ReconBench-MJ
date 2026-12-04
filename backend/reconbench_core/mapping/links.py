@@ -1400,6 +1400,86 @@ def _cites_po(grn: Document, po_number: str | None) -> bool:
     return bool(number) and any(_canonical(str(value)) == number for value in values)
 
 
+_SHORT_ONLY = re.compile(r"\d{2}-\d{1,4}")
+
+
+def _retyped_as_grn(value: object, chosen: frozenset[int]) -> object:
+    """A copy of ``value`` with each typed reference in ``chosen`` (by identity) typed GRN."""
+
+    if isinstance(value, dict):
+        if id(value) in chosen:
+            return {**value, "type": "grn", "retyped": "pool"}
+        return {key: _retyped_as_grn(nested, chosen) for key, nested in value.items()}
+    if isinstance(value, list):
+        return [_retyped_as_grn(nested, chosen) for nested in value]
+    if isinstance(value, tuple):
+        return tuple(_retyped_as_grn(nested, chosen) for nested in value)
+    return value
+
+
+def _type_short_refs_by_pool(
+    documents: tuple[MappingDocument, ...], purchase_orders: tuple[MappingPO, ...]
+) -> tuple[MappingDocument, ...]:
+    """Read a short handwritten number the model called a PO number as a GRN number (D-026).
+
+    A short ``MM-NNN`` number looks the same for a PO and a GRN. The model's type is kept unless
+    all hold: the reference is a ``po`` typed by the model only (no "PO" mark written), its value
+    is the short form alone, it names no PO of the supplier, it names exactly one GRN of the
+    supplier, and that GRN's own printed PO reference cites a PO that another typed PO reference
+    of the same invoice names. The reference is then typed ``grn`` (``retyped: pool``); nothing
+    else changes, and every link rule downstream still decides on its own.
+    """
+
+    output: list[MappingDocument] = []
+    for source in documents:
+        document = source.document
+        if document.header.doc_type is not DocType.INVOICE:
+            output.append(source)
+            continue
+        po_refs = _typed_refs(document, "po")
+        vendor = _gstin_value(document, "vendor_gstin")
+        candidates = [
+            ref
+            for ref in po_refs
+            if ref.get("type_source") == "model" and _SHORT_ONLY.fullmatch(str(ref["normalised"]))
+        ]
+        if not candidates or vendor is None:
+            output.append(source)
+            continue
+        supplier_pos = [
+            po for po in purchase_orders if _gstin_value(po.document, "vendor_gstin") == vendor
+        ]
+        supplier_grns = [
+            peer
+            for peer in documents
+            if peer.document.header.doc_type is DocType.GRN
+            and _gstin_value(peer.document, "vendor_gstin") == vendor
+        ]
+        retype: list[Mapping[str, Any]] = []
+        for ref in candidates:
+            if any(_typed_ref_names((ref,), _doc_no(po.document)) for po in supplier_pos):
+                continue
+            grns = [g for g in supplier_grns if _typed_ref_names((ref,), _doc_no(g.document))]
+            if len(grns) != 1:
+                continue
+            others = tuple(other for other in po_refs if other is not ref)
+            if any(
+                _typed_ref_names(others, _doc_no(po.document))
+                and _cites_po(grns[0].document, _doc_no(po.document))
+                for po in supplier_pos
+            ):
+                retype.append(ref)
+        if not retype:
+            output.append(source)
+            continue
+        extras = _retyped_as_grn(document.header.extras, frozenset(id(ref) for ref in retype))
+        header = document.header.model_copy(update={"extras": extras})
+        output.append(
+            source.model_copy(update={"document": document.model_copy(update={"header": header})})
+        )
+    return tuple(output)
+
+
 @dataclass(frozen=True)
 class _Triple:
     po: MappingPO | None
@@ -4040,6 +4120,7 @@ def resolve_links(
     )
     sorted_pos = tuple(sorted(purchase_orders, key=lambda item: str(item.document_id)))
     po_ids = [po.document_id for po in sorted_pos]
+    sorted_documents = _type_short_refs_by_pool(sorted_documents, sorted_pos)
     sorted_documents, verification_updates = _system_check_reference_fields(
         sorted_documents, sorted_pos, selected_config
     )

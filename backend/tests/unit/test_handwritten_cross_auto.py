@@ -336,3 +336,66 @@ def test_a_person_rejected_link_stays_rejected() -> None:
         for link in _inv_links(results)
     )
     assert not any(EVIDENCE in link.evidence for link in _inv_links(results))
+
+
+# --- D-026: a short number the model called a PO number, read as the GRN number by the pool ---
+
+
+def _short(value: str, *, source: str = "model") -> dict[str, Any]:
+    return {**d4._ref("po", value), "short": value, "type_source": source}
+
+
+def _auto_with_evidence(results: dict[UUID, Any]) -> set[LinkType]:
+    return {
+        link.link_type
+        for link in _inv_links(results)
+        if link.state is LinkState.AUTO and EVIDENCE in link.evidence
+    }
+
+
+def test_a_model_typed_short_po_number_that_is_the_grn_number_completes_the_triple() -> None:
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")])
+    assert _auto_with_evidence(results) == {LinkType.INV_PO, LinkType.INV_GRN}
+
+
+def test_the_pool_retype_changes_only_that_reference() -> None:
+    from reconbench_core.mapping.links import _type_short_refs_by_pool, _typed_refs
+
+    inv = d4._invoice([d4._ref("po", d4.PO_NO), _short("08-072")])
+    documents = (d4._source(1, inv), d4._source(10, d4._grn_document()))
+    [retyped, grn] = _type_short_refs_by_pool(documents, (d4._po(2, d4._po_document()),))
+    assert grn is documents[1]
+    assert [ref["normalised"] for ref in _typed_refs(retyped.document, "po")] == [d4.PO_NO]
+    [as_grn] = _typed_refs(retyped.document, "grn")
+    assert as_grn["normalised"] == "08-072" and as_grn["retyped"] == "pool"
+
+
+def test_a_marked_short_po_number_keeps_its_type() -> None:
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072", source="marker")])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_short_number_that_names_a_po_of_the_supplier_keeps_its_type() -> None:
+    twin = d4._po(3, d4._po_document(number="PO/26-27/08-072"))
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")], extra_pos=[twin])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_grn_citing_another_po_keeps_the_short_number_a_po_number() -> None:
+    results = _run(
+        refs=[d4._ref("po", d4.PO_NO), _short("08-072")],
+        grn=d4._grn_document(po_ref="PO/26-27/08-090", total="1180"),
+    )
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_short_number_alone_without_another_po_reference_keeps_its_type() -> None:
+    results = _run(refs=[_short("08-072")])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_two_supplier_grns_with_that_short_number_keep_its_type() -> None:
+    second = d4._source(11, d4._grn_document(number="GRN/BCSL/25-26/08-072X"))
+    other = d4._source(12, d4._grn_document(number="GRN/OTHR/25-26/08-072"))
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")], extra_docs=[second, other])
+    assert _auto_with_evidence(results) == set()

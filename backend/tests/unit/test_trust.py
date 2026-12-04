@@ -337,3 +337,31 @@ def test_has_lookalike_true(text: str) -> None:
 )
 def test_has_lookalike_false(text: str) -> None:
     assert not has_lookalike(text)
+
+
+# ---- D-026: a PO line ordered by amount alone ---------------------------------------------
+
+
+def _amount_only(**over: Any) -> DocLine:
+    values: dict[str, Any] = {"quantity": None, "rate": None, "uom": None}
+    values["amount"] = _fv(Decimal("500"))
+    return _po_line(**{**values, **over})
+
+
+def test_an_amount_only_po_line_is_judged_by_its_amount_and_description() -> None:
+    assert _po_bad(_po(lines=(_amount_only(),))) == ()
+
+
+def test_an_amount_only_po_line_with_an_unchecked_ai_amount_is_untrusted() -> None:
+    doc = _po(lines=(_amount_only(amount=_ai(Decimal("500"))),))
+    assert _po_bad(doc) == ("line 1 amount",)
+
+
+def test_a_po_line_missing_only_its_quantity_is_still_untrusted() -> None:
+    doc = _po(lines=(_po_line(quantity=None, amount=_fv(Decimal("50"))),))
+    assert _po_bad(doc) == ("line 1 quantity",)
+
+
+def test_a_po_line_without_quantity_rate_or_amount_is_untrusted() -> None:
+    doc = _po(lines=(_po_line(quantity=None, rate=None),))
+    assert _po_bad(doc) == ("line 1 quantity", "line 1 rate")
