@@ -372,6 +372,38 @@ def _zero_taxable_unconfirmed(
     return taxable == 0 and grand > 0
 
 
+OCR_DISCOUNT_WAS_AI_RATE = "ocr_discount_was_ai_rate"
+_DISCOUNT_RATE_TOLERANCE = Decimal("0.02")
+
+
+def _ocr_discount_was_ai_rate(ocr_discount: FieldValue[Any] | None, ai_line: DocLine) -> bool:
+    """The rules' line discount is the AI's unit rate, and the AI's line closes without one.
+
+    All must hold: the AI read no discount; the rules discount is positive and equals the
+    AI rate; the AI quantity x rate equals the AI amount within Rs 0.02."""
+
+    if ocr_discount is None or ai_line.discount is not None:
+        return False
+    discount = _plain(ocr_discount)
+    rate, quantity, amount = (
+        _plain(ai_line.rate),
+        _plain(ai_line.quantity),
+        _plain(ai_line.amount),
+    )
+    if not (
+        isinstance(discount, Decimal)
+        and isinstance(rate, Decimal)
+        and isinstance(quantity, Decimal)
+        and isinstance(amount, Decimal)
+    ):
+        return False
+    return (
+        discount > 0
+        and discount == rate
+        and abs(quantity * rate - amount) <= _DISCOUNT_RATE_TOLERANCE
+    )
+
+
 def _merge_lines(
     ocr: Document,
     ai: Document,
@@ -410,6 +442,17 @@ def _merge_lines(
                 getattr(ai_line, name),
                 policy,
             )
+            if name == "discount" and _ocr_discount_was_ai_rate(ocr_value, ai_line):
+                # The rules read the unit rate in the discount column; the AI read the
+                # line and its quantity x rate closes on its amount. Not a discount.
+                value = None
+                cross = CrossCheck(
+                    f"line:{ai_line.line_no}:{name}",
+                    "ocr_kept",
+                    None,
+                    _text(_plain(ocr_value)),
+                    OCR_DISCOUNT_WAS_AI_RATE,
+                )
             update[name] = value
             if cross is not None:
                 checks.append(cross)
