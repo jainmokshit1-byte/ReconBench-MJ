@@ -93,10 +93,16 @@ def is_po_or_grn_number(text: str) -> bool:
     clean = text.strip()
     try:
         from reconbench_core.extraction.handwritten_refs import refs_from_annotation
-        typed = refs_from_annotation(clean, looks_like="po_number", doc_date=None)
+        from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL
+
+        # A trace tool for the one buyer's data: it uses that buyer's numbering scheme.
+        scheme = SCHEME_FY_MONTH_SERIAL
+        typed = refs_from_annotation(clean, looks_like="po_number", doc_date=None, scheme=scheme)
         if typed and any(r.normalised is not None for r in typed):
             return True
-        typed_grn = refs_from_annotation(clean, looks_like="grn_number", doc_date=None)
+        typed_grn = refs_from_annotation(
+            clean, looks_like="grn_number", doc_date=None, scheme=scheme
+        )
         if typed_grn and any(r.normalised is not None for r in typed_grn):
             return True
     except Exception:

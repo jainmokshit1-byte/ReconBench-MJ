@@ -20,6 +20,7 @@ from pydantic import (
     StrictInt,
     model_validator,
 )
+from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.normalize.gstin import validate_gstin
 from reconbench_core.recon.registry import rules_hash_for_engine
 from sqlalchemy.engine import Engine
@@ -259,6 +260,9 @@ class EngineBody(_ConfigModel):
     ladder_confidence: LadderConfidenceBody
     weights: WeightsBody
     policies: PoliciesBody
+    # The buyer's document numbering (PO, service PO, GRN forms). No scheme by default: no
+    # handwritten number is normalised or named by its short form.
+    numbering: NumberingScheme = Field(default_factory=NumberingScheme.none)
     synonyms: SynonymsBody
     uom: UomBody
     charge_keywords: list[str]

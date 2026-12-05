@@ -47,6 +47,7 @@ from reconbench_core.extraction.junk_rows import (
     junk_rows,
     strip_totals_tail,
 )
+from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.extraction.verify import (
     MIN_TOTALS_SCORE,
     DocumentNumbers,
@@ -1745,8 +1746,13 @@ def vision_document(
     *,
     buyer_entities: Sequence[BuyerEntityHint] = (),
     gst_rates: Sequence[Decimal] | None = None,
+    numbering: NumberingScheme | None = None,
 ) -> Document:
-    """The checked reading as an unverified document of ``doc_type`` (AC-1 guard applied)."""
+    """The checked reading as an unverified document of ``doc_type`` (AC-1 guard applied).
+
+    ``numbering`` is the workspace's document numbering; without it no handwritten number is
+    normalised.
+    """
 
     header: dict[str, Any] = {"doc_type": doc_type}
     names = {**_HEADER_MAP, **_TYPE_MAP[doc_type]}
@@ -1795,6 +1801,7 @@ def vision_document(
             for note in check.annotations
         ),
         doc_date=doc_date if isinstance(doc_date, date) else None,
+        scheme=numbering or NumberingScheme.none(),
     )
     header["extras"] = {
         "vision": {

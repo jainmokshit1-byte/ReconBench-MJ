@@ -36,6 +36,7 @@ from reconbench_core.extraction.consensus import (
     vision_readings,
 )
 from reconbench_core.extraction.extract import fold_lookalikes
+from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
     FOREIGN_PAGES,
@@ -695,12 +696,15 @@ def merge_readings(
     *,
     buyer_entities: Sequence[BuyerEntityHint] = (),
     gst_rates: Sequence[Decimal] | None = None,
+    numbering: NumberingScheme | None = None,
 ) -> MergeResult:
     """The candidate AI version of ``ocr`` (the rules reading of the same file)."""
 
     doc_type = ocr.header.doc_type
     usable, reasons, left_out = _usable_reading(check, doc_type)
-    ai = vision_document(usable, doc_type, buyer_entities=buyer_entities, gst_rates=gst_rates)
+    ai = vision_document(
+        usable, doc_type, buyer_entities=buyer_entities, gst_rates=gst_rates, numbering=numbering
+    )
     # The reader's field names for each model field, to say why a value was left out.
     reader_names: dict[str, list[str]] = {}
     for mapping in (
@@ -745,6 +749,7 @@ def merge_readings(
             doc_type,
             buyer_entities=buyer_entities,
             gst_rates=gst_rates,
+            numbering=numbering,
         ).lines
     lines, line_checks = _merge_lines(ocr, ai, usable, policy, fill)
     cross_checks.extend(line_checks)

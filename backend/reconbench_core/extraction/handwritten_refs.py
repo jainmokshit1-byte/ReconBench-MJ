@@ -1,5 +1,8 @@
 """Typed handwritten references and logged misread normalisation (accuracy plan WI-Q2).
 
+The number forms come from the workspace's numbering scheme (``numbering.py``); without one
+nothing is normalised.
+
 A handwritten or stamped PO or GRN number is an annotation, never a header field (MG-9).
 This module turns one annotation into typed references (``po``, ``grn``, ``service_po``,
 ``other``) and repairs common misreads deterministically. Every rule that changed the
@@ -8,8 +11,9 @@ text is recorded with the text before and after (decision-log D88/D91/D92).
 A normalised value must match its pattern and fit the document date: a PO (or service
 PO) in the invoice's financial year or the one before, with a month no later than one
 month after the invoice month; a GRN or an untyped short number within one month of the
-invoice month. A reference that fails keeps its written text, ``normalised`` stays
-``None`` and the matcher never uses it. A reference whose type is unclear is ``other``.
+invoice month (for a scheme of the financial year and month kind). A reference that fails
+keeps its written text, ``normalised`` stays ``None`` and the matcher never uses it. A
+reference whose type is unclear is ``other``.
 """
 
 from __future__ import annotations
@@ -19,6 +23,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
+
+from reconbench_core.extraction.numbering import (
+    CompiledForm,
+    Found,
+    NumberingScheme,
+    fy_of,
+    near_month,
+    po_fits,
+)
 
 NORMALISATION_VERSION = "handwritten_refs.v1"
 
@@ -30,7 +43,6 @@ LOOKS_TO_TYPE: Mapping[str, RefType] = {
     "grn_number": "grn",
     "service_po_number": "service_po",
 }
-_SHORT = re.compile(r"(\d{2})-(\d{1,4})$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,12 +108,19 @@ def _slash_one_month(match: re.Match[str]) -> str:
     return f"{match.group(1)}/{month}-" if _valid_month(month) else match.group(0)
 
 
-def normalise_text(text: str) -> tuple[str, tuple[NormalisationStep, ...]]:
-    """The annotation text with common misreads repaired, and the steps taken."""
+def normalise_text(text: str, scheme: NumberingScheme) -> tuple[str, tuple[NormalisationStep, ...]]:
+    """The annotation text with common misreads repaired, and the steps taken.
+
+    Without a scheme nothing is repaired (only whitespace is collapsed).
+    """
 
     steps: list[NormalisationStep] = []
     value = " ".join(text.split())
+    if scheme.is_empty:
+        return value, ()
     value = _apply(value, "spaces_around_separators", r"\s*([-/])\s*", r"\1", steps)
+    if not scheme.repairs_year_month:
+        return value, tuple(steps)
     value = _apply(value, "fy_space", r"\b(\d{2}) (\d{2})(?=[/1]\d{2}-)", r"\1-\2", steps)
     # Repair the year/month separator first: the prefix rule looks for "YY-YY/MM-".
     value = _apply(value, "slash_read_as_1", r"(\d{2}-\d{2})1(\d{2})-", _slash_as_one, steps)
@@ -109,58 +128,20 @@ def normalise_text(text: str) -> tuple[str, tuple[NormalisationStep, ...]]:
         value, "stray_1_after_slash", r"(\d{2}-\d{2})/1(\d{2})-", _slash_one_month, steps
     )
     value = _apply(value, "split_serial", r"(?<=\d{2}-\d{2})-(\d)(?!\d)", r"\1", steps)
-    value = _apply(
-        value,
-        "po_prefix",
-        r"(?<![A-Za-z0-9])(?:P[O0o]|0)\s*[/1]?\s*(?=\d{2}-\d{2}/\d{2}-)",
-        "PO/",
-        steps,
-    )
+    repair = scheme.po_prefix_repair()
+    if repair is not None:
+        alternatives, replacement = repair
+        value = _apply(
+            value,
+            "po_prefix",
+            rf"(?<![A-Za-z0-9])(?:{alternatives})\s*[/1]?\s*(?=\d{{2}}-\d{{2}}/\d{{2}}-)",
+            replacement,
+            steps,
+        )
     return value, tuple(steps)
 
 
-# --------------------------------------------------------------------------- date checks
-
-
-def _fy(on: date) -> tuple[int, int]:
-    start = on.year if on.month >= 4 else on.year - 1
-    return start % 100, (start + 1) % 100
-
-
-def _fy_month_index(month: int) -> int:
-    """April = 0 … March = 11."""
-
-    return (month - 4) % 12
-
-
-def _po_fits(fy_start: int, fy_end: int, month: int, on: date | None) -> bool:
-    if (fy_start + 1) % 100 != fy_end or not 1 <= month <= 12:
-        return False
-    if on is None:
-        return True
-    invoice_start, _ = _fy(on)
-    if fy_start == invoice_start:
-        return _fy_month_index(month) <= _fy_month_index(on.month) + 1
-    return fy_start == (invoice_start - 1) % 100
-
-
-def _near_invoice_month(month: int, on: date | None) -> bool:
-    if not 1 <= month <= 12:
-        return False
-    if on is None:
-        return True
-    distance = abs(month - on.month) % 12
-    return min(distance, 12 - distance) <= 1
-
-
 # --------------------------------------------------------------------------- extraction
-
-_PO_LONG = re.compile(r"(?<![A-Za-z0-9])PO/(\d{2})-(\d{2})/(\d{2})-(\d{3})(?!\d)")
-_SERVICE = re.compile(r"servicepur/(\d{2})-(\d{2})/(\d{2})-(\d{2,3})(?!\d)", re.IGNORECASE)
-_GRN_LONG = re.compile(r"GRN/([A-Z]+)/(\d{2})-(\d{2})/(\d{2})-(\d{3})(?!\d)", re.IGNORECASE)
-_BARE_LONG = re.compile(r"(?<![A-Za-z0-9/-])(\d{2})-(\d{2})/(\d{2})-(\d{3})(?!\d)")
-_PARTIAL_LONG = re.compile(r"(?<![A-Za-z0-9/-])(\d{2})/(\d{2})-(\d{3})(?!\d)")
-_SHORT_FORM = re.compile(r"(?<![A-Za-z0-9/-])(\d{2})-(\d{3})(?!\d)")
 
 
 def _ref(
@@ -170,9 +151,9 @@ def _ref(
     source: TypeSource,
     steps: tuple[NormalisationStep, ...],
     page: int | None,
+    scheme: NumberingScheme,
 ) -> TypedRef:
-    short_match = _SHORT.search(normalised) if normalised else None
-    short = f"{short_match.group(1)}-{short_match.group(2)}" if short_match else None
+    short = scheme.short_of(normalised) if normalised else None
     return TypedRef(ref_type, text, normalised, short, source, steps, page)
 
 
@@ -181,110 +162,124 @@ def refs_from_annotation(
     looks_like: str | None,
     *,
     doc_date: date | None,
+    scheme: NumberingScheme,
     page: int | None = None,
 ) -> tuple[TypedRef, ...]:
-    """Typed references in one annotation's text (``()`` when none is reference-like)."""
+    """Typed references in one annotation's text (``()`` when none is reference-like).
 
-    cleaned, steps = normalise_text(text)
+    Without a scheme no number is normalised: an annotation the model typed as a PO or GRN
+    number is kept as one reference of that type with ``normalised`` ``None``.
+    """
+
+    cleaned, steps = normalise_text(text, scheme)
     model_type = LOOKS_TO_TYPE.get(looks_like or "")
+    if scheme.is_empty:
+        if model_type is None or not cleaned:
+            return ()
+        return (_ref(model_type, cleaned, None, "model", steps, page, scheme),)
     found: list[tuple[int, TypedRef]] = []
     taken: list[tuple[int, int]] = []
 
-    def free(match: re.Match[str]) -> bool:
-        return all(match.end() <= start or match.start() >= end for start, end in taken)
+    def free(match: Found) -> bool:
+        return all(match.end <= start or match.start >= end for start, end in taken)
 
-    for match in _SERVICE.finditer(cleaned):
-        start, end, month = int(match.group(1)), int(match.group(2)), int(match.group(3))
-        ok = _po_fits(start, end, month, doc_date)
-        value = f"SERVICEPUR/{match.group(1)}-{match.group(2)}/{match.group(3)}-{match.group(4)}"
-        found.append(
-            (
-                match.start(),
-                _ref("service_po", match.group(0), value if ok else None, "marker", steps, page),
+    def add(match: Found, ref: TypedRef) -> None:
+        found.append((match.start, ref))
+        taken.append((match.start, match.end))
+
+    service = scheme.long_service()
+    if service is not None:
+        for match in service.finditer(cleaned):
+            ok = po_fits(match.fy, match.month, doc_date)
+            value = service.render(fy=match.fy, month=match.month, serial=match.serial)
+            add(
+                match,
+                _ref(
+                    "service_po", match.text, value if ok else None, "marker", steps, page, scheme
+                ),
             )
-        )
-        taken.append(match.span())
-    for match in _GRN_LONG.finditer(cleaned):
-        if not free(match):
-            continue
-        month = int(match.group(4))
-        ok = _near_invoice_month(month, doc_date)
-        value = (
-            f"GRN/{match.group(1).upper()}/{match.group(2)}-{match.group(3)}/"
-            f"{match.group(4)}-{match.group(5)}"
-        )
-        found.append(
-            (
-                match.start(),
-                _ref("grn", match.group(0), value if ok else None, "marker", steps, page),
-            )
-        )
-        taken.append(match.span())
-    for pattern, source in ((_PO_LONG, "marker"), (_BARE_LONG, "pattern")):
-        for match in pattern.finditer(cleaned):
+    grn = scheme.long_grn()
+    if grn is not None:
+        for match in grn.finditer(cleaned):
             if not free(match):
                 continue
-            start, end, month = int(match.group(1)), int(match.group(2)), int(match.group(3))
-            ok = _po_fits(start, end, month, doc_date)
-            value = f"PO/{match.group(1)}-{match.group(2)}/{match.group(3)}-{match.group(4)}"
+            ok = near_month(match.month, doc_date)
+            value = grn.render(fy=match.fy, month=match.month, site=match.site, serial=match.serial)
+            add(
+                match, _ref("grn", match.text, value if ok else None, "marker", steps, page, scheme)
+            )
+    po_form = scheme.long_po()
+    po_forms: list[tuple[CompiledForm | None, TypeSource]] = [
+        (scheme.long_po(), "marker"),
+        (scheme.bare_long(), "pattern"),
+    ]
+    for form, source in po_forms:
+        if form is None or po_form is None:
+            continue
+        for match in form.finditer(cleaned):
+            if not free(match):
+                continue
+            ok = po_fits(match.fy, match.month, doc_date)
+            value = po_form.render(fy=match.fy, month=match.month, serial=match.serial)
             ref_type: RefType = "po"
-            type_source: TypeSource = source  # type: ignore[assignment]
+            type_source: TypeSource = source
             if source == "pattern" and model_type in {"grn", "service_po"}:
                 ref_type, type_source = "other", "none"  # the model said otherwise: unclear
-            found.append(
-                (
-                    match.start(),
-                    _ref(ref_type, match.group(0), value if ok else None, type_source, steps, page),
-                )
+            add(
+                match,
+                _ref(ref_type, match.text, value if ok else None, type_source, steps, page, scheme),
             )
-            taken.append(match.span())
-    if doc_date is not None:
-        _, invoice_end = _fy(doc_date)
-        for match in _PARTIAL_LONG.finditer(cleaned):
-            if not free(match) or int(match.group(1)) != invoice_end:
+    partial = scheme.bare_partial()
+    if doc_date is not None and partial is not None and po_form is not None:
+        _, invoice_end = fy_of(doc_date)
+        for match in partial.finditer(cleaned):
+            if not free(match) or match.year_end != invoice_end:
                 continue
             start = (invoice_end - 1) % 100
-            month = int(match.group(2))
-            value = f"PO/{start:02d}-{match.group(1)}/{match.group(2)}-{match.group(3)}"
+            value = po_form.render(fy=(start, invoice_end), month=match.month, serial=match.serial)
             completed = (
                 *steps,
-                NormalisationStep("fy_completed_from_invoice_date", match.group(0), value),
+                NormalisationStep("fy_completed_from_invoice_date", match.text, value),
             )
-            ok = _po_fits(start, invoice_end, month, doc_date)
-            found.append(
-                (
-                    match.start(),
-                    _ref("po", match.group(0), value if ok else None, "pattern", completed, page),
-                )
+            ok = po_fits((start, invoice_end), match.month, doc_date)
+            add(
+                match,
+                _ref("po", match.text, value if ok else None, "pattern", completed, page, scheme),
             )
-            taken.append(match.span())
-    shorts = [match for match in _SHORT_FORM.finditer(cleaned) if free(match)]
+    short_form = scheme.short_form()
+    shorts = [match for match in short_form.finditer(cleaned) if free(match)] if short_form else []
     for match in shorts:
-        month = int(match.group(1))
-        ok = _near_invoice_month(month, doc_date)
-        short_value = f"{match.group(1)}-{match.group(2)}" if ok else None
+        ok = near_month(match.month, doc_date)
+        short_value = (
+            short_form.render(month=match.month, serial=match.serial)
+            if ok and short_form is not None
+            else None
+        )
         # A short number is typed only when it is the annotation's only reference and the
         # model typed the annotation; otherwise its type is unclear (decision D88).
         if model_type is not None and not found and len(shorts) == 1:
             found.append(
-                (match.start(), _ref(model_type, match.group(0), short_value, "model", steps, page))
+                (
+                    match.start,
+                    _ref(model_type, match.text, short_value, "model", steps, page, scheme),
+                )
             )
         else:
             found.append(
-                (match.start(), _ref("other", match.group(0), short_value, "none", steps, page))
+                (match.start, _ref("other", match.text, short_value, "none", steps, page, scheme))
             )
     if model_type is not None and len(found) == 1 and found[0][1].type_source == "pattern":
         only = found[0][1]
         if only.type == model_type:
             found[0] = (
                 found[0][0],
-                _ref(model_type, only.text, only.normalised, "model", only.steps, page),
+                _ref(model_type, only.text, only.normalised, "model", only.steps, page, scheme),
             )
     return tuple(ref for _, ref in sorted(found, key=lambda item: item[0]))
 
 
 def typed_refs(
-    annotations: Iterable[Mapping[str, Any]], *, doc_date: date | None
+    annotations: Iterable[Mapping[str, Any]], *, doc_date: date | None, scheme: NumberingScheme
 ) -> tuple[TypedRef, ...]:
     """Typed references of every handwritten or stamped annotation of one document."""
 
@@ -298,17 +293,20 @@ def typed_refs(
                 str(note.get("text") or ""),
                 str(note.get("looks_like") or ""),
                 doc_date=doc_date,
+                scheme=scheme,
                 page=page if isinstance(page, int) else None,
             )
         )
     return tuple(output)
 
 
-def short_of(document_number: str | None) -> str | None:
-    """The identifying ``MM-NNN`` part of a PO or GRN number (``None`` when it has none)."""
+def short_of(document_number: str | None, scheme: NumberingScheme) -> str | None:
+    """The identifying short part of a PO or GRN number (``None`` when it has none).
 
-    match = _SHORT.search((document_number or "").strip())
-    return f"{match.group(1)}-{match.group(2)}" if match else None
+    Always ``None`` for a scheme without a short form.
+    """
+
+    return scheme.short_of(document_number)
 
 
 __all__ = [

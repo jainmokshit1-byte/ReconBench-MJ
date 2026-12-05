@@ -94,6 +94,7 @@ from reconbench_app.extraction.vision import (
     vision_reader,
 )
 from reconbench_app.extraction.vision_pages import vision_pages_isolated
+from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL
 from reconbench_core.extraction.pages import split_pages
 from reconbench_core.extraction.vision import VISION_HEADER_FIELDS
 from reconbench_core.parsers.types import BuyerEntityHint
@@ -1211,6 +1212,8 @@ def _checked(
                 ocr=target.document,
                 box_order=box_order,
                 arithmetic_proof=arithmetic_proof,
+                # The truth set is the one buyer's invoices (see accuracy_bench.config_body).
+                numbering=SCHEME_FY_MONTH_SERIAL,
             ),
         )
     except InvalidOutput as error:

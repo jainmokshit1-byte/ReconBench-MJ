@@ -94,6 +94,7 @@ from reconbench_app.vendor_resolution import (  # noqa: E402
 )
 from reconbench_core.align import align_lines  # noqa: E402
 from reconbench_core.extraction.extract import VERIFIED_CONFIDENCE  # noqa: E402
+from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL  # noqa: E402
 from reconbench_core.extraction.pages import split_pages  # noqa: E402
 from reconbench_core.mapping import (  # noqa: E402
     MappingDocument,
@@ -1778,6 +1779,8 @@ def config_body(truth: Truth, buyer_entities: str) -> dict[str, Any]:
     """The seed config with own GSTINs from the truth file, the seed as is, or none."""
 
     body: dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
+    # The truth set is the one buyer's invoices: measure with that buyer's numbering scheme.
+    body["engine"]["numbering"] = SCHEME_FY_MONTH_SERIAL.model_dump(mode="json")
     if buyer_entities == "truth":
         body["engine"]["buyer_entities"] = [dict(item) for item in truth.buyer_entities]
     elif buyer_entities == "none":

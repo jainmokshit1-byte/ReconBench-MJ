@@ -15,6 +15,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO, resolve_links
 from reconbench_core.mapping.links import _promote_handwritten_content
 from reconbench_core.normalize.trust import HANDWRITTEN_CONTENT_EVIDENCE, untrusted_proof_fields
@@ -41,8 +42,8 @@ PO2_ID = UUID(int=3)
 GRN_ID = UUID(int=10)
 PO2_NO = "PO/26-27/08-082"
 GRN_NO = "GRN/BCSL/25-26/08-072"
-ON = MappingConfig(handwritten_content_auto=True)
-OFF = MappingConfig()
+ON = MappingConfig(numbering=SCHEME, handwritten_content_auto=True)
+OFF = MappingConfig(numbering=SCHEME)
 
 
 # --- builders --------------------------------------------------------------------------
@@ -610,8 +611,8 @@ def test_an_unconfirmed_grn_po_link_blocks_the_grn_total_basis() -> None:
     ],
 )
 def test_off_equals_the_default_config(kwargs: dict[str, Any]) -> None:
-    off = _run(config=MappingConfig(handwritten_content_auto=False), **kwargs)
-    assert off == _run(config=MappingConfig(), **kwargs)
+    off = _run(config=MappingConfig(numbering=SCHEME, handwritten_content_auto=False), **kwargs)
+    assert off == _run(config=MappingConfig(numbering=SCHEME), **kwargs)
     assert all(
         HANDWRITTEN_CONTENT_EVIDENCE not in link.evidence
         for item in off.values()
@@ -643,7 +644,9 @@ def test_the_three_way_handwritten_promotion_keeps_its_own_evidence() -> None:
     from tests.unit import test_handwritten_cross_auto as cross
 
     results = cross._run(
-        config=MappingConfig(handwritten_cross_auto=True, handwritten_content_auto=True)
+        config=MappingConfig(
+            numbering=SCHEME, handwritten_cross_auto=True, handwritten_content_auto=True
+        )
     )
     links = [
         link

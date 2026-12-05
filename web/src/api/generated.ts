@@ -2153,6 +2153,7 @@ export interface components {
             /** Gst Slabs */
             gst_slabs: components["schemas"]["GstSlabBody"][];
             ladder_confidence: components["schemas"]["LadderConfidenceBody"];
+            numbering?: components["schemas"]["NumberingScheme"];
             overrides: components["schemas"]["OverridesBody"];
             /** Payment Terms */
             payment_terms: components["schemas"]["PaymentTermBody"][];
@@ -2649,6 +2650,27 @@ export interface components {
             /** Decision */
             decision: string;
         };
+        /**
+         * NumberingScheme
+         * @description The number forms of one buyer. All empty: no scheme.
+         */
+        NumberingScheme: {
+            /**
+             * Bare Forms
+             * @default false
+             */
+            bare_forms: boolean;
+            grn?: components["schemas"]["RefForm"] | null;
+            po?: components["schemas"]["RefForm"] | null;
+            /**
+             * Po Prefix Misreads
+             * @default []
+             */
+            po_prefix_misreads: string[];
+            service_po?: components["schemas"]["RefForm"] | null;
+            /** Short */
+            short?: string | null;
+        };
         /** OverridesBody */
         OverridesBody: {
             /** Items */
@@ -2904,6 +2926,24 @@ export interface components {
              * @default 0
              */
             total_cases: number;
+        };
+        /**
+         * RefForm
+         * @description One number form: template plus how it is matched in free text.
+         */
+        RefForm: {
+            /**
+             * Ignore Case
+             * @default false
+             */
+            ignore_case: boolean;
+            /**
+             * Left Boundary
+             * @default true
+             */
+            left_boundary: boolean;
+            /** Template */
+            template: string;
         };
         /** RetentionBody */
         RetentionBody: {

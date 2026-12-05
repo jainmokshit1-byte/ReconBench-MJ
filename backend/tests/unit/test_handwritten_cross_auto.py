@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO, resolve_links
 from reconbench_core.mapping.links import _promote_handwritten_cross
 from reconbench_core.schema import (
@@ -27,7 +28,7 @@ INVOICE_ID = UUID(int=1)
 PO_ID = UUID(int=2)
 GRN_ID = UUID(int=10)
 EVIDENCE = "three-way handwritten agreement (D-021)"
-ON = MappingConfig(handwritten_cross_auto=True)
+ON = MappingConfig(numbering=SCHEME, handwritten_cross_auto=True)
 
 
 def _verify(document: Document, name: str, state: FieldVerification) -> Document:
@@ -112,8 +113,8 @@ def _assert_suggested(results: dict[UUID, Any]) -> None:
 
 
 def test_policy_off_by_default_keeps_suggestions() -> None:
-    assert MappingConfig().handwritten_cross_auto is False
-    results = _run(config=MappingConfig())
+    assert MappingConfig(numbering=SCHEME).handwritten_cross_auto is False
+    results = _run(config=MappingConfig(numbering=SCHEME))
     links = _inv_links(results)
     assert {link.link_type for link in links} == {LinkType.INV_PO, LinkType.INV_GRN}
     _assert_suggested(results)
@@ -128,7 +129,7 @@ def test_all_conditions_make_both_links_auto() -> None:
     }
     for link in links:
         assert link.state is LinkState.AUTO
-        assert link.confidence >= MappingConfig().link_auto_accept
+        assert link.confidence >= MappingConfig(numbering=SCHEME).link_auto_accept
         assert EVIDENCE in link.evidence
 
 
@@ -168,7 +169,7 @@ def _promote(results: dict[UUID, Any], extra_pos: list[MappingPO] | None = None)
 
 
 def _off_results() -> dict[UUID, Any]:
-    return _run(config=MappingConfig())
+    return _run(config=MappingConfig(numbering=SCHEME))
 
 
 def test_promotion_pass_alone_promotes_unedited_output() -> None:
@@ -322,7 +323,7 @@ def test_invoice_total_off_by_more_than_a_rupee_stays_suggested(total: str) -> N
 
 
 def test_a_person_rejected_link_stays_rejected() -> None:
-    first = _inv_links(_run(config=MappingConfig()))
+    first = _inv_links(_run(config=MappingConfig(numbering=SCHEME)))
     rejected = [
         link.model_copy(update={"state": LinkState.REJECTED})
         for link in first
@@ -363,7 +364,7 @@ def test_the_pool_retype_changes_only_that_reference() -> None:
 
     inv = d4._invoice([d4._ref("po", d4.PO_NO), _short("08-072")])
     documents = (d4._source(1, inv), d4._source(10, d4._grn_document()))
-    [retyped, grn] = _type_short_refs_by_pool(documents, (d4._po(2, d4._po_document()),))
+    [retyped, grn] = _type_short_refs_by_pool(documents, (d4._po(2, d4._po_document()),), SCHEME)
     assert grn is documents[1]
     assert [ref["normalised"] for ref in _typed_refs(retyped.document, "po")] == [d4.PO_NO]
     [as_grn] = _typed_refs(retyped.document, "grn")

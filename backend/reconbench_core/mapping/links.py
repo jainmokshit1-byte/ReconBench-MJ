@@ -19,6 +19,7 @@ from reconbench_core.align import (
     align_lines,
 )
 from reconbench_core.extraction.handwritten_refs import short_of
+from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.extraction.pages import split_unconfirmed
 from reconbench_core.normalize import (
     canonicalize_document_number,
@@ -93,6 +94,8 @@ class MappingConfig(FrozenModel):
     link_auto_accept: DecimalValue = Decimal("0.95")
     handwritten_cross_auto: bool = False
     handwritten_content_auto: bool = False
+    numbering: NumberingScheme = Field(default_factory=NumberingScheme.none)
+    """The buyer's document numbering; without one no short number names a document."""
     confidence_labeled: DecimalValue = Decimal("0.99")
     confidence_reverse: DecimalValue = Decimal("0.97")
     confidence_via_grn: DecimalValue = Decimal("0.95")
@@ -946,7 +949,7 @@ def _via_grn_resolution(
             peer.document.header.doc_type is DocType.GRN
             and source.document.header.doc_type is DocType.INVOICE
             and not _grn_reference_matches_invoice(source, peer)
-            and _handwritten_grn_matches(source, peer)
+            and _handwritten_grn_matches(source, peer, config.numbering)
         )
         if (
             peer.document.header.doc_type is DocType.GRN
@@ -1315,7 +1318,9 @@ def _typed_refs(document: Document, ref_type: str) -> tuple[Mapping[str, Any], .
     return tuple(found)
 
 
-def _typed_ref_names(refs: tuple[Mapping[str, Any], ...], document_number: str | None) -> bool:
+def _typed_ref_names(
+    refs: tuple[Mapping[str, Any], ...], document_number: str | None, scheme: NumberingScheme
+) -> bool:
     """Whether a typed reference names this document: the whole number or its ``MM-NNN``.
 
     A short number is used only because the reference is typed (D88): a PO-type
@@ -1323,7 +1328,7 @@ def _typed_ref_names(refs: tuple[Mapping[str, Any], ...], document_number: str |
     """
 
     number = _canonical(document_number)
-    short = short_of(document_number)
+    short = short_of(document_number, scheme)
     return bool(
         number
         and any(
@@ -1334,24 +1339,28 @@ def _typed_ref_names(refs: tuple[Mapping[str, Any], ...], document_number: str |
     )
 
 
-def _annotation_ref_matches(source: MappingDocument, po: MappingPO) -> bool:
+def _annotation_ref_matches(
+    source: MappingDocument, po: MappingPO, scheme: NumberingScheme
+) -> bool:
     po_no = _canonical(_doc_no(po.document))
     annotation_refs = _extra_values(
         source.document, {"annotation_refs", "handwritten_refs", "handwritten_references"}
     )
     if po_no and any(_canonical(value) == po_no for value in annotation_refs):
         return True
-    return _typed_ref_names(_typed_refs(source.document, "po"), _doc_no(po.document))
+    return _typed_ref_names(_typed_refs(source.document, "po"), _doc_no(po.document), scheme)
 
 
-def _handwritten_grn_matches(invoice: MappingDocument, grn: MappingDocument) -> bool:
+def _handwritten_grn_matches(
+    invoice: MappingDocument, grn: MappingDocument, scheme: NumberingScheme
+) -> bool:
     """A GRN-type handwritten reference on the invoice names this GRN (a hint only)."""
 
     if not isinstance(invoice.document.header, InvoiceHeader) or not isinstance(
         grn.document.header, GRNHeader
     ):
         return False
-    return _typed_ref_names(_typed_refs(invoice.document, "grn"), _doc_no(grn.document))
+    return _typed_ref_names(_typed_refs(invoice.document, "grn"), _doc_no(grn.document), scheme)
 
 
 def _gstin_value(document: Document, name: str) -> str | None:
@@ -1401,9 +1410,6 @@ def _cites_po(grn: Document, po_number: str | None) -> bool:
     return bool(number) and any(_canonical(str(value)) == number for value in values)
 
 
-_SHORT_ONLY = re.compile(r"\d{2}-\d{1,4}")
-
-
 def _retyped_as_grn(value: object, chosen: frozenset[int]) -> object:
     """A copy of ``value`` with each typed reference in ``chosen`` (by identity) typed GRN."""
 
@@ -1419,7 +1425,9 @@ def _retyped_as_grn(value: object, chosen: frozenset[int]) -> object:
 
 
 def _type_short_refs_by_pool(
-    documents: tuple[MappingDocument, ...], purchase_orders: tuple[MappingPO, ...]
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    scheme: NumberingScheme,
 ) -> tuple[MappingDocument, ...]:
     """Read a short handwritten number the model called a PO number as a GRN number (D-026).
 
@@ -1431,6 +1439,8 @@ def _type_short_refs_by_pool(
     else changes, and every link rule downstream still decides on its own.
     """
 
+    if scheme.short is None:
+        return documents
     output: list[MappingDocument] = []
     for source in documents:
         document = source.document
@@ -1442,7 +1452,7 @@ def _type_short_refs_by_pool(
         candidates = [
             ref
             for ref in po_refs
-            if ref.get("type_source") == "model" and _SHORT_ONLY.fullmatch(str(ref["normalised"]))
+            if ref.get("type_source") == "model" and scheme.is_short_only(str(ref["normalised"]))
         ]
         if not candidates or vendor is None:
             output.append(source)
@@ -1458,14 +1468,16 @@ def _type_short_refs_by_pool(
         ]
         retype: list[Mapping[str, Any]] = []
         for ref in candidates:
-            if any(_typed_ref_names((ref,), _doc_no(po.document)) for po in supplier_pos):
+            if any(_typed_ref_names((ref,), _doc_no(po.document), scheme) for po in supplier_pos):
                 continue
-            grns = [g for g in supplier_grns if _typed_ref_names((ref,), _doc_no(g.document))]
+            grns = [
+                g for g in supplier_grns if _typed_ref_names((ref,), _doc_no(g.document), scheme)
+            ]
             if len(grns) != 1:
                 continue
             others = tuple(other for other in po_refs if other is not ref)
             if any(
-                _typed_ref_names(others, _doc_no(po.document))
+                _typed_ref_names(others, _doc_no(po.document), scheme)
                 and _cites_po(grns[0].document, _doc_no(po.document))
                 for po in supplier_pos
             ):
@@ -1495,6 +1507,7 @@ def _handwritten_matches(
     source: MappingDocument,
     documents: tuple[MappingDocument, ...],
     purchase_orders: tuple[MappingPO, ...],
+    scheme: NumberingScheme,
 ) -> _Triple | None:
     """Typed handwritten PO and GRN matches of an invoice (shared by the suggestion and
     the D-021 promotion), or ``None`` when the invoice has no vendor GSTIN or total."""
@@ -1522,7 +1535,7 @@ def _handwritten_matches(
             po
             for po in purchase_orders
             if _gstin_value(po.document, "vendor_gstin") == vendor
-            and _typed_ref_names((ref,), _doc_no(po.document))
+            and _typed_ref_names((ref,), _doc_no(po.document), scheme)
         ]
         candidate = unique(same_number)
         if candidate is None:
@@ -1544,7 +1557,9 @@ def _handwritten_matches(
 
     grn_match: MappingDocument | None = None
     for ref in _typed_refs(source.document, "grn"):
-        candidate = unique([grn for grn in grns if _typed_ref_names((ref,), _doc_no(grn.document))])
+        candidate = unique(
+            [grn for grn in grns if _typed_ref_names((ref,), _doc_no(grn.document), scheme)]
+        )
         if candidate is not None and _within_rupee(total, _grand_total(candidate.document)):
             grn_match = candidate
             break
@@ -1575,7 +1590,7 @@ def _handwritten_header_links(
     as extra evidence on both links.
     """
 
-    triple = _handwritten_matches(source, documents, purchase_orders)
+    triple = _handwritten_matches(source, documents, purchase_orders, config.numbering)
     if triple is None:
         return ()
     po_match, po_basis, grn_match, cross = triple.po, triple.po_basis, triple.grn, triple.cross
@@ -1642,7 +1657,7 @@ def _promote_handwritten_cross(
     for source in documents:
         if source.document.header.doc_type is not DocType.INVOICE:
             continue
-        triple = _handwritten_matches(source, documents, purchase_orders)
+        triple = _handwritten_matches(source, documents, purchase_orders, config.numbering)
         if triple is None or triple.po is None or triple.grn is None or not triple.cross:
             continue
         po, grn = triple.po, triple.grn
@@ -1680,7 +1695,9 @@ def _promote_handwritten_cross(
         if any(
             other.document_id != po.document_id
             and _gstin_value(other.document, "vendor_gstin") == vendor
-            and _typed_ref_names(_typed_refs(source.document, "po"), _doc_no(other.document))
+            and _typed_ref_names(
+                _typed_refs(source.document, "po"), _doc_no(other.document), config.numbering
+            )
             for other in pos_by_id.values()
         ):
             continue
@@ -1688,7 +1705,9 @@ def _promote_handwritten_cross(
             other.document_id != grn.document_id
             and other.document.header.doc_type is DocType.GRN
             and _gstin_value(other.document, "vendor_gstin") == vendor
-            and _typed_ref_names(_typed_refs(source.document, "grn"), _doc_no(other.document))
+            and _typed_ref_names(
+                _typed_refs(source.document, "grn"), _doc_no(other.document), config.numbering
+            )
             for other in documents
         ):
             continue
@@ -1897,6 +1916,7 @@ def _other_reference(
     grn: MappingDocument | None,
     documents: tuple[MappingDocument, ...],
     purchase_orders: tuple[MappingPO, ...],
+    scheme: NumberingScheme,
 ) -> bool:
     """B2 (5): the invoice names another PO or GRN than this PO and this GRN.
 
@@ -1935,7 +1955,7 @@ def _other_reference(
         if printed - ({_canonical(grn_no)} if grn_no else set()):
             return True
     for ref in _typed_refs(document, "grn"):
-        if grn_no is None or not _typed_ref_names((ref,), grn_no):
+        if grn_no is None or not _typed_ref_names((ref,), grn_no, scheme):
             return True
     other_numbers = {
         _canonical(_doc_no(other.document))
@@ -2052,7 +2072,7 @@ def _link_proved(
         ):
             return None
     # (5) nothing else is named or linked
-    if _other_reference(source, po, grn, documents, purchase_orders):
+    if _other_reference(source, po, grn, documents, purchase_orders, config.numbering):
         return None
     for link in links:
         if link.state is LinkState.REJECTED:
@@ -2203,7 +2223,7 @@ def _promote_handwritten_content(
                     for peer in documents
                     if peer.document.header.doc_type is DocType.GRN
                     and _gstin_value(peer.document, "vendor_gstin") == vendor
-                    and _typed_ref_names((ref,), _doc_no(peer.document))
+                    and _typed_ref_names((ref,), _doc_no(peer.document), config.numbering)
                 ]
                 if len(found) != 1:
                     unique = False
@@ -2670,7 +2690,7 @@ def _content_breakdown(
     amount, amount_delta, expected, quantity_variance, price_variance = _amount_score_and_variances(
         source, po, aligned_rows, grn_qty, config
     )
-    annotation_matches = _annotation_ref_matches(source, po)
+    annotation_matches = _annotation_ref_matches(source, po, config.numbering)
     amount_tolerance = _amount_tolerance(source, aligned_rows, expected, config)
     annotation_amount_agrees = amount_delta is not None and abs(amount_delta) <= amount_tolerance
     if not reference and annotation_matches and annotation_amount_agrees:
@@ -4136,7 +4156,9 @@ def resolve_links(
     )
     sorted_pos = tuple(sorted(purchase_orders, key=lambda item: str(item.document_id)))
     po_ids = [po.document_id for po in sorted_pos]
-    sorted_documents = _type_short_refs_by_pool(sorted_documents, sorted_pos)
+    sorted_documents = _type_short_refs_by_pool(
+        sorted_documents, sorted_pos, selected_config.numbering
+    )
     sorted_documents, verification_updates = _system_check_reference_fields(
         sorted_documents, sorted_pos, selected_config
     )

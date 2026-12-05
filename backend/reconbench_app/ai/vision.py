@@ -25,6 +25,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 
 import sqlalchemy as sa
+from reconbench_core.extraction.numbering import NumberingScheme, scheme_from_config
 from reconbench_core.extraction.vision import (
     Box,
     SentPage,
@@ -795,6 +796,8 @@ class VisionContext:
     """Coordinate order the reader returns; ``xy`` boxes are swapped before any check."""
     arithmetic_proof: bool = False
     """Workspace policy ``vision_arithmetic_proof``; post-processing only, not in any request."""
+    numbering: NumberingScheme = field(default_factory=NumberingScheme.none)
+    """Workspace ``engine.numbering``; post-processing only, not in any request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +876,7 @@ def validate_vision(output: VisionOutput, context: VisionContext) -> VisionValid
         DocType(context.doc_type),
         buyer_entities=context.buyer_entities,
         gst_rates=context.gst_rates or None,
+        numbering=context.numbering,
     )
     return VisionValidation(check, document)
 
@@ -900,6 +904,14 @@ def arithmetic_proof_policy(connection: Connection, workspace_id: UUID) -> bool:
     engine = body.get("engine", {}) if isinstance(body, Mapping) else {}
     policies = engine.get("policies", {}) if isinstance(engine, Mapping) else {}
     return isinstance(policies, Mapping) and policies.get("vision_arithmetic_proof", "off") == "on"
+
+
+def numbering_scheme(connection: Connection, workspace_id: UUID) -> NumberingScheme:
+    """Workspace ``engine.numbering``; absent or invalid is no scheme."""
+
+    body = _active_config_body(connection, workspace_id)
+    engine = body.get("engine", {}) if isinstance(body, Mapping) else {}
+    return scheme_from_config(engine.get("numbering") if isinstance(engine, Mapping) else None)
 
 
 def party_hints(
@@ -983,6 +995,7 @@ def context_for(
         as_of=datetime.now(UTC).date(),
         box_order=box_order,
         arithmetic_proof=arithmetic_proof_policy(connection, workspace_id),
+        numbering=numbering_scheme(connection, workspace_id),
     )
 
 
@@ -1012,6 +1025,7 @@ __all__ = [
     "load_subject",
     "merge_answers_with_band",
     "merge_page_answers",
+    "numbering_scheme",
     "ocr_document",
     "page_prompts",
     "party_hints",
