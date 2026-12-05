@@ -18,7 +18,11 @@ from reconbench_core.align import (
     AlignmentWeights,
     align_lines,
 )
-from reconbench_core.extraction.handwritten_refs import short_of
+from reconbench_core.extraction.handwritten_refs import (
+    NORMALISATION_VERSION,
+    normalise_text,
+    short_of,
+)
 from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.extraction.pages import split_unconfirmed
 from reconbench_core.normalize import (
@@ -1194,6 +1198,12 @@ def _extra_values(document: Document, names: set[str]) -> tuple[str, ...]:
         if isinstance(value, dict):
             for key, nested in value.items():
                 if str(key).casefold() in names:
+                    if str(key).casefold() == "typed_refs" and isinstance(nested, list):
+                        nested = [
+                            item
+                            for item in nested
+                            if not (isinstance(item, dict) and _pool_made(item))
+                        ]
                     output.extend(_flatten(nested))
                 else:
                     visit(nested)
@@ -1292,8 +1302,20 @@ def _weighted_signal_score(
     return (weighted / available_weight).quantize(_FOUR_PLACES, rounding=ROUND_HALF_UP)
 
 
-def _typed_refs(document: Document, ref_type: str) -> tuple[Mapping[str, Any], ...]:
-    """Normalised typed handwritten references of one type (WI-Q2; hints, never fields)."""
+def _pool_made(ref: Mapping[str, Any]) -> bool:
+    """A typed reference made or repaired from the supplier's documents at link time (D-034)."""
+
+    return ref.get("repaired") == "pool" or ref.get("type_source") == "pool"
+
+
+def _typed_refs(
+    document: Document, ref_type: str, *, pool: bool = False
+) -> tuple[Mapping[str, Any], ...]:
+    """Normalised typed handwritten references of one type (WI-Q2; hints, never fields).
+
+    Pool-made references (``repaired``/``type_source`` ``pool``) are left out unless ``pool``:
+    only the D-021 three-way check (``_handwritten_matches`` and its promotion) asks for them.
+    """
 
     found: list[Mapping[str, Any]] = []
 
@@ -1307,6 +1329,7 @@ def _typed_refs(document: Document, ref_type: str) -> tuple[Mapping[str, Any], .
                         if isinstance(item, dict)
                         and item.get("type") == ref_type
                         and isinstance(item.get("normalised"), str)
+                        and (pool or not _pool_made(item))
                     )
                 else:
                     visit(nested)
@@ -1493,6 +1516,239 @@ def _type_short_refs_by_pool(
     return tuple(output)
 
 
+def _all_typed_refs(document: Document) -> tuple[Mapping[str, Any], ...]:
+    """Every typed handwritten reference of any type, normalised or not."""
+
+    found: list[Mapping[str, Any]] = []
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if str(key) == "typed_refs" and isinstance(nested, list):
+                    found.extend(item for item in nested if isinstance(item, dict))
+                else:
+                    visit(nested)
+        elif isinstance(value, (list, tuple)):
+            for nested in value:
+                visit(nested)
+
+    visit(document.header.extras)
+    return tuple(found)
+
+
+def _replace_refs(value: object, replacements: Mapping[int, Mapping[str, Any]]) -> object:
+    """A copy of ``value`` with each typed reference in ``replacements`` (by identity) swapped."""
+
+    if isinstance(value, dict):
+        if id(value) in replacements:
+            return dict(replacements[id(value)])
+        return {key: _replace_refs(nested, replacements) for key, nested in value.items()}
+    if isinstance(value, list):
+        return [_replace_refs(nested, replacements) for nested in value]
+    if isinstance(value, tuple):
+        return tuple(_replace_refs(nested, replacements) for nested in value)
+    return value
+
+
+def _own_reading(ref: Mapping[str, Any]) -> bool:
+    """A typed reference read from the annotation itself, not made by a pool rule."""
+
+    return ref.get("repaired") != "pool" and ref.get("retyped") != "pool"
+
+
+def _chain_holds(
+    ref_type: str,
+    target: Document,
+    partners_po: tuple[Mapping[str, Any], ...],
+    partners_grn: tuple[Mapping[str, Any], ...],
+    supplier_pos: Sequence[MappingPO],
+    supplier_grns: Sequence[MappingDocument],
+    scheme: NumberingScheme,
+) -> bool:
+    """A repaired reference is kept only when the invoice's other, own-read references agree.
+
+    PO: a supplier GRN that a partner GRN reference names cites this PO. GRN: this GRN cites a
+    supplier PO that a partner PO reference names. Partners never include a repaired or retyped
+    reference, so two repaired references never prove each other.
+    """
+
+    if ref_type == "po":
+        po_no = _doc_no(target)
+        return any(
+            _typed_ref_names(partners_grn, _doc_no(grn.document), scheme)
+            and _cites_po(grn.document, po_no)
+            for grn in supplier_grns
+        )
+    return any(
+        _typed_ref_names(partners_po, _doc_no(po.document), scheme)
+        and _cites_po(target, _doc_no(po.document))
+        for po in supplier_pos
+    )
+
+
+def _pool_named(
+    kind: str,
+    short: str,
+    supplier_pos: Sequence[MappingPO],
+    supplier_grns: Sequence[MappingDocument],
+    scheme: NumberingScheme,
+) -> list[Document]:
+    """The supplier's documents of one type whose number ends in this short form."""
+
+    pool = (
+        [po.document for po in supplier_pos]
+        if kind == "po"
+        else [grn.document for grn in supplier_grns]
+    )
+    return [item for item in pool if short_of(_doc_no(item), scheme) == short]
+
+
+def _repair_refs_by_pool(
+    documents: tuple[MappingDocument, ...],
+    purchase_orders: tuple[MappingPO, ...],
+    scheme: NumberingScheme,
+) -> tuple[MappingDocument, ...]:
+    """Repair a handwritten PO or GRN reference whose full number failed but whose short form
+    is readable, by the supplier's own documents (D-034).
+
+    Candidates: (a) a typed ``po``/``grn`` reference read by the model or a marker with no
+    normalised number whose text ends with the scheme's short form; (b) an ``annotation_refs``
+    text, covered by no typed reference, that ends with the tail of the scheme's PO or GRN form
+    (from the financial year or month on; a garbled prefix or site is ignored). A (b) text that
+    fits both forms is typed by the pool.
+
+    A candidate is repaired only when the short form names exactly one document of the invoice
+    supplier's (same vendor GSTIN) among the allowed types (other suppliers' documents are
+    ignored), and the chain agrees (``_chain_holds``) using only own-read, normalised
+    references. A repaired reference gets the document's own number, ``repaired: pool`` and a
+    ``pool_repair`` step (a digit-repair step for the B3h tie rule); (b) references are added
+    with ``type_source: pool``. No link rule is changed here: D-021 and B3h decide as before.
+    Without a scheme short form nothing changes.
+    """
+
+    if scheme.short is None:
+        return documents
+    output: list[MappingDocument] = []
+    for source in documents:
+        document = source.document
+        vendor = _gstin_value(document, "vendor_gstin")
+        if document.header.doc_type is not DocType.INVOICE or vendor is None:
+            output.append(source)
+            continue
+        everything = _all_typed_refs(document)
+        annotations = _extra_values(document, {"annotation_refs"})
+        has_candidate = any(
+            ref.get("type") in {"po", "grn"}
+            and ref.get("type_source") in {"model", "marker"}
+            and ref.get("normalised") is None
+            for ref in everything
+        )
+        if not has_candidate and not annotations:
+            output.append(source)
+            continue
+        partners_po = tuple(ref for ref in _typed_refs(document, "po") if _own_reading(ref))
+        partners_grn = tuple(ref for ref in _typed_refs(document, "grn") if _own_reading(ref))
+        supplier_pos = [
+            po for po in purchase_orders if _gstin_value(po.document, "vendor_gstin") == vendor
+        ]
+        supplier_grns = [
+            peer
+            for peer in documents
+            if peer.document.header.doc_type is DocType.GRN
+            and _gstin_value(peer.document, "vendor_gstin") == vendor
+        ]
+
+        def step(before: str, target: Document) -> dict[str, str]:
+            return {"rule": "pool_repair", "before": before, "after": _doc_no(target) or ""}
+
+        replacements: dict[int, Mapping[str, Any]] = {}
+        for ref in everything:
+            text = " ".join(str(ref.get("text") or "").split())
+            kind = ref.get("type")
+            if (
+                kind not in {"po", "grn"}
+                or ref.get("type_source") not in {"model", "marker"}
+                or ref.get("normalised") is not None
+            ):
+                continue
+            short = scheme.short_ending(text)
+            if short is None:
+                continue
+            hits = _pool_named(str(kind), short, supplier_pos, supplier_grns, scheme)
+            if len(hits) != 1 or not _chain_holds(
+                str(kind), hits[0], partners_po, partners_grn, supplier_pos, supplier_grns, scheme
+            ):
+                continue
+            replacements[id(ref)] = {
+                **ref,
+                "normalised": _doc_no(hits[0]),
+                "short": short,
+                "repaired": "pool",
+                "steps": [*(ref.get("steps") or ()), step(text, hits[0])],
+            }
+        appended: list[dict[str, Any]] = []
+        for annotation in annotations:
+            cleaned, steps = normalise_text(annotation, scheme)
+            tails = scheme.tail_endings(cleaned)
+            if not tails or any(tail.short != tails[0].short for tail in tails):
+                continue
+            span = (min(tail.start for tail in tails), max(tail.end for tail in tails))
+            covered = False
+            for ref in everything:
+                text = " ".join(str(ref.get("text") or "").split())
+                at = cleaned.find(text) if text else -1
+                if at >= 0 and at < span[1] and at + len(text) > span[0]:
+                    covered = True
+                    break
+            if covered:
+                continue
+            typed_hits = [
+                (tail.kind, item)
+                for tail in tails
+                for item in _pool_named(tail.kind, tail.short, supplier_pos, supplier_grns, scheme)
+            ]
+            if len(typed_hits) != 1:
+                continue
+            kind, target = typed_hits[0]
+            if not _chain_holds(
+                kind, target, partners_po, partners_grn, supplier_pos, supplier_grns, scheme
+            ):
+                continue
+            written = cleaned[span[0] : span[1]].strip()
+            appended.append(
+                {
+                    "type": kind,
+                    "text": written,
+                    "normalised": _doc_no(target),
+                    "short": tails[0].short,
+                    "type_source": "pool",
+                    "steps": [
+                        *({"rule": s.rule, "before": s.before, "after": s.after} for s in steps),
+                        step(written, target),
+                    ],
+                    "page": None,
+                    "version": NORMALISATION_VERSION,
+                    "repaired": "pool",
+                }
+            )
+        if not replacements and not appended:
+            output.append(source)
+            continue
+        extras = _replace_refs(document.header.extras, replacements)
+        assert isinstance(extras, dict)
+        if appended:
+            existing = extras.get("typed_refs")
+            extras = {
+                **extras,
+                "typed_refs": [*(existing if isinstance(existing, list) else []), *appended],
+            }
+        header = document.header.model_copy(update={"extras": extras})
+        output.append(
+            source.model_copy(update={"document": document.model_copy(update={"header": header})})
+        )
+    return tuple(output)
+
+
 @dataclass(frozen=True)
 class _Triple:
     po: MappingPO | None
@@ -1530,7 +1786,7 @@ def _handwritten_matches(
 
     po_match: MappingPO | None = None
     po_basis = ""
-    for ref in _typed_refs(source.document, "po"):
+    for ref in _typed_refs(source.document, "po", pool=True):
         same_number = [
             po
             for po in purchase_orders
@@ -1556,7 +1812,7 @@ def _handwritten_matches(
             break
 
     grn_match: MappingDocument | None = None
-    for ref in _typed_refs(source.document, "grn"):
+    for ref in _typed_refs(source.document, "grn", pool=True):
         candidate = unique(
             [grn for grn in grns if _typed_ref_names((ref,), _doc_no(grn.document), scheme)]
         )
@@ -1696,7 +1952,9 @@ def _promote_handwritten_cross(
             other.document_id != po.document_id
             and _gstin_value(other.document, "vendor_gstin") == vendor
             and _typed_ref_names(
-                _typed_refs(source.document, "po"), _doc_no(other.document), config.numbering
+                _typed_refs(source.document, "po", pool=True),
+                _doc_no(other.document),
+                config.numbering,
             )
             for other in pos_by_id.values()
         ):
@@ -1706,7 +1964,9 @@ def _promote_handwritten_cross(
             and other.document.header.doc_type is DocType.GRN
             and _gstin_value(other.document, "vendor_gstin") == vendor
             and _typed_ref_names(
-                _typed_refs(source.document, "grn"), _doc_no(other.document), config.numbering
+                _typed_refs(source.document, "grn", pool=True),
+                _doc_no(other.document),
+                config.numbering,
             )
             for other in documents
         ):
@@ -4126,14 +4386,61 @@ def _unreferenced_fallback_links(
     return tuple(links)
 
 
+def _has_header_link(resolution: LinkResolution) -> bool:
+    """An AUTO or CONFIRMED invoice header link to a PO or GRN."""
+
+    return any(
+        link.level is LinkLevel.HEADER
+        and link.link_type in {LinkType.INV_PO, LinkType.INV_GRN}
+        and link.state in {LinkState.AUTO, LinkState.CONFIRMED}
+        for link in resolution.links
+    )
+
+
 def resolve_links(
     documents: tuple[MappingDocument, ...] | list[MappingDocument],
     purchase_orders: tuple[MappingPO, ...] | list[MappingPO],
     config: MappingConfig | None = None,
 ) -> tuple[LinkResolution, ...]:
-    """Resolve verified anchors, then period-wide explainable matching suggestions."""
+    """Resolve verified anchors, then period-wide explainable matching suggestions.
+
+    Two passes (D-034, handwritten ref repair by pool, a fallback only). Pass 1 resolves with no
+    repair. Pass 2 runs only when a repair would change an invoice that pass 1 left without an
+    AUTO or CONFIRMED header link: it re-resolves the whole pool with the repair on those invoices
+    alone, and only those invoices take their pass-2 result. Every other document, links and
+    all, keeps its pass-1 result exactly, so the repair can never demote a link that stood
+    without it. Re-resolving the whole pool (not just the targets) keeps competition for GRNs
+    and PO balances the same as in pass 1; the other documents' pass-2 results are discarded.
+    """
 
     selected_config = config or MappingConfig()
+    first, repairable = _resolve_links_once(
+        documents, purchase_orders, selected_config, frozenset()
+    )
+    targets = frozenset(
+        item.document_id
+        for item in first
+        if item.document_id in repairable and not _has_header_link(item)
+    )
+    if not targets:
+        return first
+    second, _ = _resolve_links_once(documents, purchase_orders, selected_config, targets)
+    retaken = {item.document_id: item for item in second if item.document_id in targets}
+    return tuple(retaken.get(item.document_id, item) for item in first)
+
+
+def _resolve_links_once(
+    documents: tuple[MappingDocument, ...] | list[MappingDocument],
+    purchase_orders: tuple[MappingPO, ...] | list[MappingPO],
+    config: MappingConfig,
+    repair_ids: frozenset[UUID],
+) -> tuple[tuple[LinkResolution, ...], frozenset[UUID]]:
+    """One resolution; ``repair_ids`` are the invoices whose pool repair is applied.
+
+    Also returns the invoices a pool repair would change (empty when the scheme has none).
+    """
+
+    selected_config = config
     # D-030: a GRN or PO that is only a poorer reading (a scan) of one the pool already holds
     # takes no part in linking; the richer reading carries every link.
     copies = _document_copies(documents, purchase_orders)
@@ -4158,6 +4465,18 @@ def resolve_links(
     po_ids = [po.document_id for po in sorted_pos]
     sorted_documents = _type_short_refs_by_pool(
         sorted_documents, sorted_pos, selected_config.numbering
+    )
+    repaired_documents = _repair_refs_by_pool(
+        sorted_documents, sorted_pos, selected_config.numbering
+    )
+    repairable = frozenset(
+        new.document_id
+        for old, new in zip(sorted_documents, repaired_documents, strict=True)
+        if new is not old
+    )
+    sorted_documents = tuple(
+        new if new.document_id in repair_ids else old
+        for old, new in zip(sorted_documents, repaired_documents, strict=True)
     )
     sorted_documents, verification_updates = _system_check_reference_fields(
         sorted_documents, sorted_pos, selected_config
@@ -4561,7 +4880,7 @@ def resolve_links(
         )
         for item in set_aside
     )
-    return tuple(final)
+    return tuple(final), repairable
 
 
 def _document_copies(

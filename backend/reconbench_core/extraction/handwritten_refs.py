@@ -36,7 +36,8 @@ from reconbench_core.extraction.numbering import (
 NORMALISATION_VERSION = "handwritten_refs.v1"
 
 RefType = Literal["po", "grn", "service_po", "other"]
-TypeSource = Literal["model", "marker", "pattern", "none"]
+TypeSource = Literal["model", "marker", "pattern", "none", "pool"]
+"""``pool``: made at link time from the supplier's documents (never by the reading)."""
 
 LOOKS_TO_TYPE: Mapping[str, RefType] = {
     "po_number": "po",

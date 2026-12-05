@@ -217,6 +217,40 @@ def _identity_whole(template: str) -> re.Pattern[str]:
     return re.compile(_regex(parts, left="", lenient_serial=True))
 
 
+@lru_cache(maxsize=64)
+def _short_at_end(template: str) -> re.Pattern[str]:
+    """The short form as the last thing in a text, not glued to a longer digit run."""
+
+    return re.compile(
+        _regex(_parse(template), left=r"(?<!\d)") + r"\s*$",
+    )
+
+
+@lru_cache(maxsize=64)
+def _tail_at_end(template: str) -> re.Pattern[str] | None:
+    """A long form without its prefix (and site) as the last thing in a text.
+
+    The tail starts at the first financial-year or month token; ``None`` when the form has no
+    month (its tail could not be compared with a short form).
+    """
+
+    parts = _parse(template)
+    at = next((i for i, part in enumerate(parts) if part.kind in {"fy", "ye", "mm"}), None)
+    if at is None or not any(part.kind == "mm" for part in parts[at:]):
+        return None
+    return re.compile(_regex(parts[at:], left="") + r"\s*$")
+
+
+@dataclass(frozen=True, slots=True)
+class TailEnding:
+    """A text that ends with the tail of a long form."""
+
+    kind: str  # "po" | "grn"
+    short: str
+    start: int
+    end: int
+
+
 class RefForm(FrozenModel):
     """One number form: template plus how it is matched in free text."""
 
@@ -323,6 +357,55 @@ class NumberingScheme(FrozenModel):
 
         return self.short is not None and _identity_whole(self.short).fullmatch(value) is not None
 
+    def short_ending(self, text: str) -> str | None:
+        """The short form a text ends with (rendered), ``None`` when it ends with none."""
+
+        form = self.short_form()
+        if self.short is None or form is None:
+            return None
+        match = _short_at_end(self.short).search(text)
+        if match is None:
+            return None
+        found = _found(match)
+        if not found.month_ok():
+            return None
+        return form.render(month=found.month, serial=found.serial)
+
+    def tail_endings(self, text: str) -> tuple[TailEnding, ...]:
+        """The long forms (PO, GRN) whose tail after the prefix ends ``text``.
+
+        The tail is the form from its financial year or month on (a misread prefix or site is
+        ignored). A tail with a financial year needs consecutive years; the month must be
+        01..12. Each hit carries the short form of its month and serial. Empty without a short
+        form.
+        """
+
+        form = self.short_form()
+        if self.short is None or form is None:
+            return ()
+        hits: list[TailEnding] = []
+        for kind, ref in (("po", self.po), ("grn", self.grn)):
+            if ref is None:
+                continue
+            pattern = _tail_at_end(ref.template)
+            match = pattern.search(text) if pattern is not None else None
+            if match is None:
+                continue
+            found = _found(match)
+            if not found.month_ok() or (
+                found.fy is not None and (found.fy[0] + 1) % 100 != found.fy[1]
+            ):
+                continue
+            hits.append(
+                TailEnding(
+                    kind,
+                    form.render(month=found.month, serial=found.serial),
+                    match.start(),
+                    match.end(),
+                )
+            )
+        return tuple(hits)
+
     # -- misread repairs
     @property
     def repairs_year_month(self) -> bool:
@@ -428,6 +511,7 @@ __all__ = [
     "Found",
     "NumberingScheme",
     "RefForm",
+    "TailEnding",
     "fy_of",
     "near_month",
     "po_fits",
