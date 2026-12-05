@@ -74,6 +74,13 @@ _ONE = Decimal("1")
 _HUNDRED = Decimal("100")
 _SPLIT_TAX_EQUAL_TOLERANCE = Decimal("0.02")
 _SPLIT_TAX_RATE_TOLERANCE = Decimal("0.05")
+# D-029 A: a line's own tax amounts prove a missing rate only when they equal one configured
+# slab of the line amount within the rounding of two paisa-rounded tax amounts.
+_DERIVED_RATE_TOLERANCE = Decimal("0.02")
+# D-029 B: a zero-value line prints amount 0 (within half a paisa) and any discount offsets
+# quantity x rate within two paisa.
+_ZERO_VALUE_AMOUNT = Decimal("0.005")
+_ZERO_VALUE_OFFSET = Decimal("0.02")
 # A freight share folded into a line amount is a small surcharge on the line's own value.
 _SPREAD_FREIGHT_MAX_SHARE = Decimal("0.05")
 _FREIGHT_WORDS = ("freight", "courier", "shipping")
@@ -528,9 +535,15 @@ def _proof_gaps(
     refs_confirmed = _reading_confirmed("po_refs", values.get("po_refs"), cross, gate, proved)
     if not invoice_works:
         gaps.append("no lines")
+    zero_value = _zero_value_lines(document)
     for work in sorted(invoice_works, key=lambda item: item.line.line_no):
         line = f"line {work.line.line_no}"
         if work.po is None or work.po_line is None or work.link is None:
+            if work.line.line_no in zero_value and all(
+                check.result is CheckOutcome.PASS for check in work.checks
+            ):
+                # D-029 B: a line that bills nothing needs no PO line (named in the audit).
+                continue
             gaps.append(f"{line} has no PO line")
             continue
         if _value(work.line.line_type) is LineType.CHARGE:
@@ -1536,6 +1549,75 @@ def _line_tax_rate(line: DocLine) -> Decimal | None:
     return rate
 
 
+def _derived_line_tax_rate(
+    line: DocLine, amount: Decimal, config: ReconciliationConfig
+) -> Decimal | None:
+    """D-029 A: the slab a line with no printed rate proves through its own tax amounts.
+
+    The line must bill a non-zero amount and print at least one tax amount; their sum must be
+    positive and equal ``amount x slab`` within Rs 0.02 for exactly one configured slab.
+    Anything else (no tax amount, a zero tax, no slab or two slabs close) proves no rate.
+    """
+
+    if abs(amount) <= _ZERO_VALUE_AMOUNT:
+        return None
+    parts = [
+        read
+        for name in ("cgst_amount", "sgst_amount", "igst_amount")
+        if (read := _field_decimal(line, name)) is not None
+    ]
+    tax = sum(parts, _ZERO)
+    if not parts or tax <= _ZERO:
+        return None
+    slabs = [
+        Decimal(slab)
+        for slab in config.tax_rates
+        if abs(amount * Decimal(slab) / _HUNDRED - tax) <= _DERIVED_RATE_TOLERANCE
+    ]
+    return slabs[0] if len(slabs) == 1 else None
+
+
+def _is_zero_value_line(line: DocLine) -> bool:
+    """D-029 B: a printed line that bills nothing: amount 0, no tax, no goods left uncharged.
+
+    The amount must be printed and 0 (within Rs 0.005); every line tax amount printed is 0 and
+    no freight is folded in. With a rate, the discount must offset quantity x rate (quantity 1
+    when absent) within Rs 0.02; with no rate there must be no quantity either.
+    """
+
+    amount = _field_decimal(line, "amount")
+    if amount is None or abs(amount) > _ZERO_VALUE_AMOUNT:
+        return False
+    for name in ("cgst_amount", "sgst_amount", "igst_amount"):
+        tax = _field_decimal(line, name)
+        if tax is not None and abs(tax) > _ZERO_VALUE_AMOUNT:
+            return False
+    if (_line_freight(line) or _ZERO) != _ZERO:
+        return False
+    rate = _field_decimal(line, "rate")
+    quantity = _line_qty(line)
+    discount = _field_decimal(line, "discount")
+    if rate is None:
+        return (quantity is None or quantity == _ZERO) and (
+            discount is None or abs(discount) <= _ZERO_VALUE_AMOUNT
+        )
+    gross = (quantity if quantity is not None else _ONE) * rate
+    return abs(gross - abs(discount or _ZERO)) <= _ZERO_VALUE_OFFSET
+
+
+def _zero_value_lines(document: Document) -> frozenset[int]:
+    """D-029 B: the line numbers that need no PO line because they bill nothing.
+
+    Only when the invoice also bills something: an invoice of zero-value lines alone stays
+    in review.
+    """
+
+    zero = {line.line_no for line in document.lines if _is_zero_value_line(line)}
+    if len(zero) == len(document.lines):
+        return frozenset()
+    return frozenset(zero)
+
+
 def _line_freight(line: DocLine) -> Decimal | None:
     """The per-line freight column some suppliers fold into the line amount, if it reads."""
 
@@ -2328,11 +2410,16 @@ def _apply_financial_checks(
         expected_by_invoice[invoice.document_id] = expected if matched_any else _ZERO
         line_total = _ZERO
         line_total_available = True
+        zero_value_lines = _zero_value_lines(invoice.document)
         for line in invoice.document.lines:
             quantity = _line_qty(line)
             rate = _field_decimal(line, "rate")
             amount = _line_amount(line)
             discount = _field_decimal(line, "discount") or _ZERO
+            if line.line_no in zero_value_lines:
+                # D-029 B: the printed sign of a discount that offsets the whole line is
+                # immaterial; the line bills nothing either way.
+                discount = abs(discount)
             if amount is not None:
                 line_total += amount
             else:
@@ -2448,19 +2535,29 @@ def _apply_financial_checks(
                     case_reasons,
                 )
         tax_bases: list[Decimal] = []
+        unrated_lines: list[int] = []
         for line in invoice.document.lines:
             line_amount = _line_amount(line)
             tax_rate = _line_tax_rate(line)
+            if tax_rate is None and line_amount is not None and line_amount != _ZERO:
+                # D-029 A: no printed rate; the line's own tax amounts may prove one slab.
+                tax_rate = _derived_line_tax_rate(line, line_amount, config)
+                if tax_rate is None:
+                    unrated_lines.append(line.line_no)
             if line_amount is not None and tax_rate is not None:
                 tax_bases.append(line_amount * tax_rate / _HUNDRED)
         header_tax_read = any(
             _decimal(_value(getattr(header, name))) is not None for name in ("cgst", "sgst", "igst")
         )
+        # D-029 A: a billed line with no rate and no provable one makes any computed tax a
+        # partial sum; it is not checked (neither a pass nor a failure) and a person looks.
+        partial_rates = bool(unrated_lines and tax_bases and header_tax_read)
         unread_totals = [
             name
             for name, missing in (
                 ("taxable_total", taxable is None),
                 ("tax", sum(tax_bases, _ZERO) > _ZERO and not header_tax_read),
+                ("line_tax_rate", partial_rates),
             )
             if missing
         ]
@@ -2476,14 +2573,18 @@ def _apply_financial_checks(
                     evidence={
                         "missing": unread_totals,
                         "message": "Invoice totals were not read, so they were not checked "
-                        "against the lines.",
+                        "against the lines."
+                        if unread_totals != ["line_tax_rate"]
+                        else "A billed line has no tax rate that its own tax amounts prove, "
+                        "so the header tax was not checked against the lines.",
+                        **({"lines_without_tax_rate": unrated_lines} if partial_rates else {}),
                     },
                 ),
                 ReasonCode.LOW_CONFIDENCE_DATA,
                 header_checks,
                 case_reasons,
             )
-        if tax_bases and header_tax_read:
+        if tax_bases and header_tax_read and not partial_rates:
             expected_tax = sum(tax_bases, _ZERO)
             actual_tax = sum(
                 (
@@ -2909,6 +3010,7 @@ def evaluate(
             if (
                 not is_charge
                 and _line_amount(line) != _ZERO
+                and line.line_no not in _zero_value_lines(invoice.document)
                 and (line_alignment is None or line_alignment.state is AlignmentState.NOT_ON_PO)
             ):
                 work.checks.append(
@@ -3040,6 +3142,7 @@ def evaluate(
                 elif (
                     work.alignment.state is AlignmentState.NOT_ON_PO
                     and _line_amount(work.line) != _ZERO
+                    and work.line.line_no not in _zero_value_lines(work.invoice.document)
                 ):
                     work.checks.append(
                         _make_check(
@@ -3296,6 +3399,12 @@ def evaluate(
                 )
             else:
                 proved = True
+                zero_value = _zero_value_lines(invoice.document)
+                exempt_zero = sorted(
+                    work.line.line_no
+                    for work in invoice_works
+                    if work.line.line_no in zero_value and (work.po is None or work.po_line is None)
+                )
                 header_checks = [check for check in header_checks if check not in lifted]
                 header_checks.append(
                     _make_check(
@@ -3312,6 +3421,7 @@ def evaluate(
                                 )
                             ),
                             **({"ocr_disagreed": ocr_disagreed} if ocr_disagreed else {}),
+                            **({"zero_value_lines": exempt_zero} if exempt_zero else {}),
                         },
                     )
                 )
