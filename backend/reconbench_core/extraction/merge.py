@@ -35,6 +35,7 @@ from reconbench_core.extraction.consensus import (
     values_agree,
     vision_readings,
 )
+from reconbench_core.extraction.extract import fold_lookalikes
 from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
     FOREIGN_PAGES,
@@ -48,6 +49,7 @@ from reconbench_core.extraction.vision import (
     align_lines,
     vision_document,
 )
+from reconbench_core.normalize.text import canonicalize_document_number
 from reconbench_core.parsers.types import BuyerEntityHint
 from reconbench_core.schema import (
     DocLine,
@@ -96,15 +98,22 @@ class CrossCheck:
     ai: str | None
     ocr: str | None
     reason: str | None = None
+    second_reading: str | None = None
+    """Set by the merge itself only where a second printed reading settled the value."""
+    second_reading_source: str | None = None
 
     def as_dict(self) -> dict[str, str | None]:
-        return {
+        entry: dict[str, str | None] = {
             "field": self.field,
             "outcome": self.outcome,
             "ai": self.ai,
             "ocr": self.ocr,
             "reason": self.reason,
         }
+        if self.second_reading is not None:
+            entry["second_reading"] = self.second_reading
+            entry["second_reading_source"] = self.second_reading_source
+        return entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,6 +616,78 @@ def _merge_lines(
     return tuple(lines), checks
 
 
+EWAY_PRINTS_KEY = "eway_prints"
+"""``header.extras`` key (rules reading): the numbers and dates printed on e-way bill pages."""
+EWAY_PAGE_SOURCE = "eway_page"
+
+
+def _eway_settled_doc_no(
+    ocr: Document, header_update: dict[str, Any], cross_checks: list[CrossCheck]
+) -> None:
+    """D-031: an attached e-way bill prints the invoice number; it settles a doubtful one.
+
+    Applies only to a document number the readers did not settle (``disagree`` or
+    ``ai_only``) beside a document date both read the same. The e-way page's printed number
+    must equal exactly one candidate (canonical form, no look-alike folding) and its date
+    the invoice date; any other printed number that could be the same number (look-alike
+    or containing one) stops the rule. Neither reader is changed: the candidate the page
+    prints is selected, with its own origin, and the entry records the second reading.
+    """
+
+    position = next(
+        (n for n, item in enumerate(cross_checks) if item.field == "header:doc_no"), None
+    )
+    date_check = next((item for item in cross_checks if item.field == "header:doc_date"), None)
+    prints = ocr.header.extras.get(EWAY_PRINTS_KEY)
+    if (
+        position is None
+        or date_check is None
+        or date_check.outcome != "agree"
+        or not isinstance(prints, list)
+    ):
+        return
+    entry = cross_checks[position]
+    invoice_date = _plain(header_update.get("doc_date"))
+    if entry.outcome not in {"disagree", "ai_only"} or not isinstance(invoice_date, date):
+        return
+    candidates = [
+        (side, text) for side, text in (("ai", entry.ai), ("ocr", entry.ocr)) if text is not None
+    ]
+    printed = [
+        (canonicalize_document_number(str(item["doc_no"])), str(item["doc_no"]), item)
+        for item in prints
+        if isinstance(item, dict) and item.get("doc_no")
+    ]
+    folded = [fold_lookalikes(text) for _side, text in candidates]
+    related = {
+        canon
+        for canon, raw, _item in printed
+        if any(
+            (mine := fold_lookalikes(raw)) == other or other in mine or mine in other
+            for other in folded
+        )
+    }
+    if len(related) != 1:
+        return
+    [canon] = related
+    matching = [side for side, text in candidates if canonicalize_document_number(text) == canon]
+    if len(matching) != 1:
+        return
+    if not any(
+        canonical == canon and invoice_date.isoformat() in item.get("dates", ())
+        for canonical, _raw, item in printed
+    ):
+        return
+    if matching[0] == "ocr":
+        field = ocr.header.doc_no
+        if field is None or _held_by_person(field):
+            return
+        header_update["doc_no"] = _from_ocr(field)
+    cross_checks[position] = replace(
+        entry, second_reading="agree", second_reading_source=EWAY_PAGE_SOURCE
+    )
+
+
 def merge_readings(
     ocr: Document,
     check: VisionCheck,
@@ -655,6 +736,7 @@ def merge_readings(
         header_update[name] = value
         if cross is not None:
             cross_checks.append(cross)
+    _eway_settled_doc_no(ocr, header_update, cross_checks)
     fill: tuple[DocLine, ...] = ()
     if not ai.lines and (sources := _fill_source_lines(check, doc_type)):
         numbered = tuple(replace(line, index=n) for n, line in enumerate(sources, start=1))
@@ -736,6 +818,11 @@ def second_reading_needs(merged: Document, check: VisionCheck) -> tuple[CropNeed
         for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
         if isinstance(item, dict)
     }
+    settled = {
+        item.get("field")
+        for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
+        if isinstance(item, dict) and item.get(SECOND_READING_KEY) is not None
+    }
     readings, _unpaired = vision_readings(merged, check)
     needs: list[CropNeed] = []
     for name in SECOND_READING_FIELDS:
@@ -743,6 +830,8 @@ def second_reading_needs(merged: Document, check: VisionCheck) -> tuple[CropNeed
         reading = readings.get(key)
         value = _plain(getattr(merged.header, name, None))
         if outcomes.get(key.text()) != "ai_only" or reading is None or value in (None, "", ()):
+            continue
+        if key.text() in settled:
             continue
         if reading.page is None or reading.box is None:
             continue
@@ -784,6 +873,7 @@ def with_second_readings(merged: Document, outcomes: Mapping[FieldKey, CropOutco
 
 
 __all__ = [
+    "EWAY_PRINTS_KEY",
     "SECOND_READING_FIELDS",
     "SECOND_READING_KEY",
     "second_reading_needs",

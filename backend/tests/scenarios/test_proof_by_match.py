@@ -507,6 +507,36 @@ def test_a_second_reading_never_overrules_a_disagreement() -> None:
     _assert_not_proved(_case(invoice), "rests on one unchecked reading")
 
 
+def _eway(document: Document, field: str, source: str) -> Document:
+    """The e-way bill page printed the chosen reader's number (D-031)."""
+
+    entries = [
+        {**item, "second_reading": "agree", "second_reading_source": source}
+        if item["field"] == field
+        else item
+        for item in document.header.extras[CROSS_CHECK_KEY]
+    ]
+    extras = {**document.header.extras, CROSS_CHECK_KEY: entries}
+    return document.model_copy(
+        update={"header": document.header.model_copy(update={"extras": extras})}
+    )
+
+
+def test_an_invoice_number_the_eway_page_settles_matches() -> None:
+    invoice = _eway(_ai_invoice(header_doc_no="disagree"), "header:doc_no", "eway_page")
+    assert _case(invoice).status is CaseStatus.MATCHED
+
+
+def test_an_invoice_number_disagreement_without_the_eway_page_does_not_match() -> None:
+    invoice = _eway(_ai_invoice(header_doc_no="disagree"), "header:doc_no", "crop")
+    _assert_not_proved(_case(invoice))
+
+
+def test_the_eway_page_settles_no_other_disagreed_value() -> None:
+    invoice = _eway(_ai_invoice(header_grand_total="disagree"), "header:grand_total", "eway_page")
+    _assert_not_proved(_case(invoice))
+
+
 # --- arithmetic settles a number the two readers disagree on --------------------------
 
 

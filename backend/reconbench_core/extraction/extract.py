@@ -410,10 +410,10 @@ _EWAY_DOC = re.compile(
 )
 
 
-def _eway_document_numbers(rows: Sequence[TextLine]) -> list[Candidate]:
-    """Document numbers printed on an e-way bill ("Tax Invoice - X - date", "Document No : X")."""
+def _eway_prints(rows: Sequence[TextLine]) -> list[tuple[Candidate, list[date]]]:
+    """Each document number printed on an e-way bill, with the dates printed beside it."""
 
-    found: list[Candidate] = []
+    found: list[tuple[Candidate, list[date]]] = []
     for index, row in enumerate(rows):
         joined = row.text + " " + (rows[index + 1].text if index + 1 < len(rows) else "")
         for match in _EWAY_DOC.finditer(joined):
@@ -424,8 +424,41 @@ def _eway_document_numbers(rows: Sequence[TextLine]) -> list[Candidate]:
                 tuple(w for r in rows[index : index + 2] for w in r.words if value in w.text)
                 or row.words
             )
-            found.append(Candidate(value, value, row.page, words, "EWAY", 0))
+            dates = [reading.value for reading in find_dates(joined)]
+            found.append((Candidate(value, value, row.page, words, "EWAY", 0), dates))
     return found
+
+
+def _eway_document_numbers(rows: Sequence[TextLine]) -> list[Candidate]:
+    """Document numbers printed on an e-way bill ("Tax Invoice - X - date", "Document No : X")."""
+
+    return [candidate for candidate, _dates in _eway_prints(rows)]
+
+
+def _eway_print_extras(eway: Sequence[_Context]) -> list[dict[str, Any]]:
+    """What the attached e-way bill pages print as the document number, for the merge (D-031).
+
+    One entry per printed number: the page, the number as printed and the dates beside it
+    (ISO). The text is kept as printed; no look-alike character is folded.
+    """
+
+    # Overlapping row windows print one number twice: one entry per page and number.
+    seen: dict[tuple[int, str], set[str]] = {}
+    for other in eway:
+        for page in other.pages:
+            for candidate, dates in _eway_prints(other.rows[page.number]):
+                found = seen.setdefault((page.number, candidate.value), set())
+                found.update(item.isoformat() for item in dates)
+    return [
+        {"page": page, "doc_no": number, "dates": sorted(dates)}
+        for (page, number), dates in seen.items()
+    ]
+
+
+def fold_lookalikes(value: str) -> str:
+    """A document number with letter/digit look-alikes (O/0, I/1 ...) folded together."""
+
+    return _fold(value)
 
 
 def _doc_no(
@@ -1089,6 +1122,7 @@ def extract_document(
     header_raw: dict[str, str] = {}
 
     doc_no, doc_no_check, notes = _doc_no(ctx, eway, doc_type)
+    eway_prints = _eway_print_extras(eway)
     for note in notes:
         warnings.append(
             ParseWarning(
@@ -1329,6 +1363,7 @@ def extract_document(
             "source": source.value,
             **({"marketplace_order_no": marketplace_orders} if marketplace_orders else {}),
             **({"po_ref_text": po_ref_text} if po_ref_text else {}),
+            **({"eway_prints": eway_prints} if eway_prints else {}),
         },
         line_extras=line_extras,
         locator="layout",

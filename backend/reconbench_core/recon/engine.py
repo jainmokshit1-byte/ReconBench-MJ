@@ -303,6 +303,15 @@ def _cross_checks(document: Document) -> dict[str, str]:
             # The OCR missed the value at first, then read the same text in its printed
             # area (merge.py ``second_reading_needs``): two readers agree after all.
             outcome = "agree"
+        elif (
+            outcome == "disagree"
+            and field_name == "header:doc_no"
+            and item.get("second_reading") == "agree"
+            and item.get("second_reading_source") == "eway_page"
+        ):
+            # D-031: the e-way bill page of the same scan prints exactly the chosen reader's
+            # number with the same date (merge.py ``_eway_settled_doc_no``): two of three agree.
+            outcome = "agree"
         scope, _, rest = field_name.partition(":")
         if scope == "header":
             outcomes[rest] = outcome
