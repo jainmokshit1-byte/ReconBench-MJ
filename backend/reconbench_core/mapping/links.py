@@ -1951,7 +1951,11 @@ def _other_reference(
     annotation = {
         _canonical(value)
         for value in _extra_values(
-            document, {"annotation_refs", "handwritten_refs", "handwritten_references"}
+            document,
+            # ``non_po_refs``: values the AI typed as a PO/GRN reference although its own
+            # label said otherwise. They can only block here (when they are another real
+            # PO's or GRN's number); they never name this PO (see ``_annotation_ref_matches``).
+            {"annotation_refs", "handwritten_refs", "handwritten_references", "non_po_refs"},
         )
     }
     return bool(annotation & other_numbers)

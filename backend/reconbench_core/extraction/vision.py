@@ -358,6 +358,10 @@ class AcceptedField:
     label: str | None = None
     check_failed: tuple[str, ...] = ()
     """Standalone checks this value failed: kept as a suggestion, never merged."""
+    moved_from: str | None = None
+    """The typed reference name the reader gave (``po_ref``/``grn_ref``) when its own printed
+    label clearly says the value is not that kind of reference (:func:`reference_label_verdict`);
+    the field then carries the name ``other_ref``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -475,6 +479,83 @@ def _plain_ref(text: str) -> str | None:
     if not value or len(value) > 64 or not any(char.isdigit() for char in value):
         return None
     return value if _REF_SHAPE.fullmatch(value) else None
+
+
+# Printed labels that settle what a typed reference is (rule: "label says not a PO/GRN").
+# Matched on the label alone, lower-cased, every run of non-alphanumerics read as one space
+# ("P.O. No." -> "p o no", "Other Reference(s)" -> "other reference s"). Short and explicit
+# on purpose: anything not listed, and any label with PO (GRN) wording, keeps the value where
+# the reader put it.
+_PO_WORDS = frozenset({"po", "pono", "purchase", "order", "orders"})
+_GRN_WORDS = frozenset({"grn", "grns", "mrn", "inward", "receiving"})
+_GRN_PHRASES = ("goods receipt", "goods received", "goods receipt note", "receipt note")
+# A label that is only a bare reference word names no kind of document.
+_BARE_REF_LABELS = frozenset(
+    {"ref", "refs", "ref no", "ref no s", "reference", "references", "reference no", "reference s"}
+)
+# Phrases that name some other document or an unspecified "other" reference.
+_NON_REF_PHRASES = (
+    "other ref",
+    "other refs",
+    "other reference",
+    "other references",
+    "other reference s",
+    "delivery note",
+    "dispatch doc",
+    "despatch doc",
+    "dispatch document",
+    "despatch document",
+    "e way",
+    "eway",
+    "invoice",
+    "bill",
+    "challan",
+    "sales order",
+    "supplier s ref",
+    "suppliers ref",
+    "supplier ref",
+)
+
+
+def _label_words(label: str) -> str:
+    """The label lower-cased with every run of non-alphanumerics as one space."""
+
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", label.lower()).split())
+
+
+def _has_phrase(padded: str, phrases: Sequence[str]) -> bool:
+    return any(f" {phrase} " in padded for phrase in phrases)
+
+
+def reference_label_verdict(name: str, label: str | None) -> bool:
+    """Whether the reader's own label shows that a ``po_ref`` or ``grn_ref`` is not one.
+
+    True only for a clear case: a non-empty label that is a bare reference word, or that
+    holds a listed non-reference phrase (other reference, delivery note, invoice, e-way,
+    challan, sales order, supplier's ref ...) and carries no wording of the claimed kind.
+    PO labels keep a ``po_ref`` ("Buyer's Order No", "P.O.", "Purchase Order", "Cust PO"),
+    GRN labels keep a ``grn_ref`` ("GRN", "MRN", "Goods Receipt", "Receipt Note", "Inward").
+    No label, or an unknown one, is never clear (the value stays where it was read).
+    """
+
+    if name not in {"po_ref", "grn_ref"} or not label:
+        return False
+    words = _label_words(label)
+    if not words:
+        return False
+    padded = f" {words} "
+    if name == "po_ref":
+        # "sales order" is some other document although it holds the word "order".
+        rest = padded.replace(" sales order ", " ")
+        if any(word in _PO_WORDS for word in rest.split()) or " p o " in rest:
+            return False
+        return words in _BARE_REF_LABELS or _has_phrase(padded, _NON_REF_PHRASES)
+    if any(word in _GRN_WORDS for word in words.split()) or _has_phrase(padded, _GRN_PHRASES):
+        return False
+    names_a_po = (
+        any(word in {"po", "pono", "purchase"} for word in words.split()) or " p o " in padded
+    )
+    return words in _BARE_REF_LABELS or names_a_po or _has_phrase(padded, _NON_REF_PHRASES)
 
 
 def normalize_field(kind: FieldKind, text: str) -> Value | None:
@@ -993,7 +1074,8 @@ def check_reading(
 
     candidates: list[AcceptedField] = []
     for item in reading.fields:
-        kind = FIELD_KINDS.get(item.name)
+        name = item.name
+        kind = FIELD_KINDS.get(name)
         if kind is None:
             dropped["unknown_field"] += 1
             continue
@@ -1004,6 +1086,14 @@ def check_reading(
         box = _place(item.page, item.box, pages, dropped)
         if box is None:
             continue
+        moved_from: str | None = None
+        if reference_label_verdict(name, item.label):
+            # The reader's own label says this is not a PO (GRN) reference: it becomes an
+            # ``other_ref`` (never a header ``po_refs``/``grn_refs`` value) and is counted.
+            dropped["po_ref_non_po_label" if name == "po_ref" else "grn_ref_non_grn_label"] += 1
+            moved_from = name
+            name = "other_ref"
+            kind = FIELD_KINDS[name]
         value = normalize_field(kind, text)
         if value is None:
             dropped["gstin_invalid" if kind == "gstin" else "bad_value"] += 1
@@ -1018,13 +1108,14 @@ def check_reading(
             continue
         candidates.append(
             AcceptedField(
-                name=item.name,
+                name=name,
                 kind=kind,
                 text=text,
                 value=value,
                 page=item.page,
                 box=box,
                 label=_clean_text(item.label) if item.label else None,
+                moved_from=moved_from,
             )
         )
 
@@ -1685,6 +1776,11 @@ def vision_document(
                 item.value.isoformat() if isinstance(item.value, date) else str(item.value)
             )
     marketplace = others.get("marketplace_order_ref", [])
+    # Values the reader typed as PO/GRN references although its own label says otherwise.
+    # Never a positive name for any PO (links only let them block, see ``_other_reference``).
+    non_po_refs = list(
+        dict.fromkeys(str(item.value) for item in check.fields if item.moved_from is not None)
+    )
     handwritten_refs = [
         note.text
         for note in check.annotations
@@ -1723,6 +1819,7 @@ def vision_document(
         },
         **({"marketplace_order_no": marketplace[0]} if marketplace else {}),
         **({"annotation_refs": handwritten_refs} if handwritten_refs else {}),
+        **({"non_po_refs": non_po_refs} if non_po_refs else {}),
         **(
             {"typed_refs": [item.as_dict() for item in handwritten_typed]}
             if handwritten_typed
