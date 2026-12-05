@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -27,6 +27,7 @@ from reconbench_core.normalize import (
     split_glued_units,
     validate_gstin,
 )
+from reconbench_core.normalize.copies import CopyCandidate, DocumentCopy, find_copies
 from reconbench_core.normalize.trust import (
     HANDWRITTEN_CONTENT_EVIDENCE,
     HANDWRITTEN_CROSS_EVIDENCE,
@@ -4109,6 +4110,17 @@ def resolve_links(
     """Resolve verified anchors, then period-wide explainable matching suggestions."""
 
     selected_config = config or MappingConfig()
+    # D-030: a GRN or PO that is only a poorer reading (a scan) of one the pool already holds
+    # takes no part in linking; the richer reading carries every link.
+    copies = _document_copies(documents, purchase_orders)
+    set_aside = tuple(item for item in documents if item.document_id in copies)
+    po_copies: dict[UUID, list[str]] = {}
+    for copy_po in purchase_orders:
+        if copy_po.document_id in copies:
+            original_id = copies[copy_po.document_id].copy_of_id
+            po_copies.setdefault(original_id, []).append(str(copy_po.document_id))
+    documents = [item for item in documents if item.document_id not in copies]
+    purchase_orders = [item for item in purchase_orders if item.document_id not in copies]
     sorted_documents = tuple(
         sorted(
             documents,
@@ -4492,4 +4504,58 @@ def resolve_links(
                 }
             )
         )
+    if po_copies:
+        final = [
+            item.model_copy(
+                update={
+                    "links": tuple(
+                        link.model_copy(
+                            update={
+                                "evidence": (
+                                    f"{link.evidence}; set-aside copy of this PO: "
+                                    f"{', '.join(sorted(po_copies[link.to_document_id]))}"
+                                )
+                            }
+                        )
+                        if link.to_document_id in po_copies
+                        else link
+                        for link in item.links
+                    )
+                }
+            )
+            for item in final
+        ]
+    # A set-aside GRN still gets its one resolution, with no links and the reason why.
+    final.extend(
+        LinkResolution(
+            document_id=item.document_id,
+            outcome=ResolutionOutcome.UNLINKED,
+            reason_code=ReasonCode.NO_PO_LINK,
+            reason_detail=copies[item.document_id].detail,
+        )
+        for item in set_aside
+    )
     return tuple(final)
+
+
+def _document_copies(
+    documents: Sequence[MappingDocument],
+    purchase_orders: Sequence[MappingPO],
+) -> dict[UUID, DocumentCopy]:
+    """GRNs and POs that are a poorer copy of another one in the pool (D-030).
+
+    A GRN a person linked by hand, and a PO a person chose, are never set aside.
+    """
+
+    pinned = {item.document_id for item in documents if item.manual_po_ids} | {
+        po_id for item in documents for po_id in item.manual_po_ids
+    }
+    candidates = [
+        CopyCandidate(item.document_id, item.vendor_id, item.document)
+        for item in documents
+        if item.document.header.doc_type is DocType.GRN
+    ]
+    candidates.extend(
+        CopyCandidate(po.document_id, po.vendor_id, po.document) for po in purchase_orders
+    )
+    return find_copies(candidates, pinned=pinned)

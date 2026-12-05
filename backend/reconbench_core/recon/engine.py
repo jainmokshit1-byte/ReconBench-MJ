@@ -21,6 +21,7 @@ from reconbench_core.normalize import (
     normalize_uom,
     validate_gstin,
 )
+from reconbench_core.normalize.copies import CopyCandidate, DocumentCopy, find_copies
 from reconbench_core.normalize.trust import (
     checked_by_a_person as _checked_by_a_person,
 )
@@ -1380,7 +1381,40 @@ def _link_needs_confirming(link: ReconciliationLink, config: ReconciliationConfi
 
 
 def _active_links(snapshot: ReconciliationSnapshot) -> tuple[ReconciliationLink, ...]:
-    return tuple(link for link in snapshot.links if link.state in _ACTIVE_LINK_STATES)
+    active = tuple(link for link in snapshot.links if link.state in _ACTIVE_LINK_STATES)
+    copies = _document_copies(snapshot, active)
+    if not copies:
+        return active
+    return tuple(
+        link
+        for link in active
+        if link.from_document_id not in copies and link.to_document_id not in copies
+    )
+
+
+def _document_copies(
+    snapshot: ReconciliationSnapshot, active: tuple[ReconciliationLink, ...]
+) -> dict[UUID, DocumentCopy]:
+    """D-030: a PO or GRN that is only a poorer copy of another one carries no link.
+
+    A document a person confirmed a link for is never set aside. Linking already leaves
+    copies out; this keeps a link made before that, or by hand, from reaching a case.
+    """
+
+    pinned = {
+        document_id
+        for link in active
+        if link.state is LinkState.CONFIRMED
+        for document_id in (link.from_document_id, link.to_document_id)
+    }
+    return find_copies(
+        (
+            CopyCandidate(item.document_id, item.vendor_id, item.document)
+            for item in snapshot.documents
+            if item.document.header.doc_type in {DocType.PO, DocType.GRN}
+        ),
+        pinned=pinned,
+    )
 
 
 def _line_links_for_invoice(
