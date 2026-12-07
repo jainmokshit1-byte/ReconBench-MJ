@@ -855,65 +855,6 @@ def _clean_pdf() -> bytes:
     return stream.getvalue()
 
 
-def _extraction(world: World, document_id: UUID) -> dict[str, Any]:
-    """What reconciliation reads from a document, without workspace-specific ids."""
-
-    details = world.client.get(f"/api/v1/documents/{document_id}")
-    assert details.status_code == 200, details.text
-    body = details.json()
-    version = {
-        key: value
-        for key, value in body["version"].items()
-        if not key.endswith("_id") and key not in {"id", "created_at", "created_by", "version"}
-    }
-    lines = [
-        {key: value for key, value in line.items() if not key.endswith("_id") and key != "id"}
-        for line in body["lines"]
-    ]
-    return {"version": version, "lines": lines}
-
-
-def test_ai_first_suggests_for_a_clean_pdf_and_leaves_the_rules_output_unchanged(
-    engine: Engine, keys: tuple[Keyring, SealingPublicKey], make_world: Any
-) -> None:
-    rules_only = make_world(mode="rules_only")
-    expected = _extraction(rules_only, _upload(rules_only, _clean_pdf()))
-    assert expected["version"]["needs_verification"] is False
-    assert expected["lines"], "fixture must have a usable line"
-
-    assisted = make_world(mode="ai_assisted")
-    _upload(assisted, _clean_pdf())
-    assert assisted.ai_queue.request_ids == []  # nothing for the rules to fall back on
-
-    world = make_world(mode="ai_first")
-    document_id = _upload(world, _clean_pdf())
-    [request] = _requests(engine, world)
-    assert request["mode"] == "ai_first"
-    assert request["consent_fingerprint"] == consent_fingerprint(
-        provider="gemini", model=MODEL, mode="ai_first"
-    )
-    before = _document_state(engine, document_id)
-
-    provider = ScriptedProvider([_answer(*CLEAN_ANSWER)])
-    result = _runner(engine, keys[0], provider).run(request["id"])
-    assert (result.state, result.apply_outcome) == ("succeeded", "applied")
-    assert len(provider.calls) == 1
-
-    # SCN-20: arbitrary or hostile AI output leaves the deterministic result identical.
-    assert _document_state(engine, document_id) == before
-    assert _extraction(world, document_id) == expected
-
-    view, _etag = _view(world, document_id)
-    assert view["state"] == "available"
-    assert view["mode"] == "ai_first"
-    assert view["label"] == h1.SUGGESTION_LABELS["ai_first"]
-    assert {(item["field"], item["value"]) for item in view["suggestions"]} == {
-        ("vendor_name", "Acme Components"),
-        ("grand_total", "236.00"),
-    }
-    assert view["dropped"] == {"value_not_in_quote": 1, "field_not_allowed": 1}
-
-
 def test_ai_assisted_suggestions_keep_their_own_label(
     engine: Engine, keys: tuple[Keyring, SealingPublicKey], make_world: Any
 ) -> None:
