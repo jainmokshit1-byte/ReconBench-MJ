@@ -2,8 +2,7 @@ FROM node:24-bookworm-slim
 
 WORKDIR /app
 COPY web/package.json web/package-lock.json ./
-RUN npm ci \
-    && npx playwright install --with-deps chromium
+RUN npm ci
 
 EXPOSE 5173
 

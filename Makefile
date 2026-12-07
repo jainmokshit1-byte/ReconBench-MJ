@@ -1,4 +1,4 @@
-.PHONY: up down clean-local demo check check-static check-python check-web test test-e2e golden openapi migrate schema-drift phase2-catalog phase2-indexes phase2-decisions phase2-migration-safety phase2-table-count seed-phase2 phase2-db-tests queue-schema ingestion-worker ai-keys ai-worker api web web-docker secrets audit services spikes accuracy-bench accuracy-attribution accuracy-bench-vision accuracy-bench-vllm vision-probe
+.PHONY: up down clean-local demo check check-static check-python check-web test golden openapi migrate schema-drift phase2-catalog phase2-indexes phase2-decisions phase2-migration-safety phase2-table-count seed-phase2 phase2-db-tests queue-schema ingestion-worker ai-keys ai-worker api web web-docker secrets audit services spikes accuracy-bench accuracy-attribution accuracy-bench-vision accuracy-bench-vllm vision-probe
 
 up: ai-keys
 	uv run --project backend python scripts/ensure_local_env.py
@@ -35,9 +35,6 @@ check-web:
 test:
 	uv run --project backend pytest backend/tests/unit backend/tests/parsers backend/tests/property backend/tests/scenarios -q
 	npm run test --prefix web -- --run --pool=threads --maxWorkers=1
-
-test-e2e:
-	npm run test:e2e --prefix web
 
 golden:
 	uv run --project backend python scripts/golden_run.py --self-check

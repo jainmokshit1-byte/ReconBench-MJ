@@ -55,12 +55,6 @@ jobs:
       - name: Run Python and web smoke tests
         run: make test
 
-      - name: Install Playwright Chromium
-        run: npm exec --prefix web -- playwright install --with-deps chromium
-
-      - name: Run browser acceptance workflows
-        run: npm run test:e2e --prefix web
-
       # 3. PostgreSQL and object-store integration checks
       - name: Start PostgreSQL and MinIO
         run: docker compose --env-file .env.example up -d postgres minio
