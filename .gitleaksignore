@@ -3,3 +3,12 @@
 03d07ea0b5cbf27fe32b76e12a2e775d65ce5884:backend/tests/integration/test_ingestion.py:generic-api-key:1636
 03d07ea0b5cbf27fe32b76e12a2e775d65ce5884:docs/gates/phase-3.md:generic-api-key:74
 03d07ea0b5cbf27fe32b76e12a2e775d65ce5884:docs/gates/phase-4.md:generic-api-key:113
+
+# 7 Dec 2026: test-only values reviewed as synthetic (labelled test strings and SHA-256 golden digests in tests).
+930ac02fa410cf1063fc28edee59e0abaa7ad686:backend/tests/unit/test_ai_openai_compat.py:generic-api-key:1042
+a90ee4242166207cb23ebe71aa61595ff73304cf:web/src/components/AiProviderSection.test.tsx:generic-api-key:36
+c13dcdf88ef2a353fd3f3366ea407bbe3d5e4a95:backend/tests/integration/test_ai_provider_key_move_migration.py:generic-api-key:34
+c13dcdf88ef2a353fd3f3366ea407bbe3d5e4a95:backend/tests/unit/test_ai_provider_golden.py:generic-api-key:47
+c13dcdf88ef2a353fd3f3366ea407bbe3d5e4a95:backend/tests/unit/test_ai_provider_golden.py:generic-api-key:49
+c13dcdf88ef2a353fd3f3366ea407bbe3d5e4a95:backend/tests/unit/test_ai_provider_golden.py:generic-api-key:53
+c13dcdf88ef2a353fd3f3366ea407bbe3d5e4a95:backend/tests/unit/test_ai_provider_settings.py:generic-api-key:209
