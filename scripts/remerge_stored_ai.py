@@ -51,8 +51,8 @@ Prints counts, booleans and field names only, never amounts, names, GSTINs or nu
         --workspace <id> --document <id> [--document <id>] [--apply]
 
 (``/app/scripts`` does not exist in the image, so the file is copied to /tmp. It must run from
-a file, not from stdin: the page renderer spawns a child process that re-imports the main file.) Needs the api
-container's environment (RB_DATABASE_URL, RB_S3_*).
+a file, not from stdin: the page renderer spawns a child process that re-imports the main file.)
+Needs the api container's environment (RB_DATABASE_URL, RB_S3_*).
 """
 
 from __future__ import annotations

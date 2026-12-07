@@ -1700,7 +1700,8 @@ def _print_vision(block: Mapping[str, Any]) -> None:
         print(f"  OCR x vision: {block['agreement']['all']}")
         print(f"  dropped by checks: {block.get('dropped', {})}")
         print(
-            f"  conflicting totals kept (D-019, switch off): {block.get('conflict_totals_kept', {})}"
+            "  conflicting totals kept (D-019, switch off): "
+            f"{block.get('conflict_totals_kept', {})}"
             f"  auto-accepted with switch on (wrong must be 0): "
             f"{block.get('arithmetic_proof_totals', {})}"
         )
