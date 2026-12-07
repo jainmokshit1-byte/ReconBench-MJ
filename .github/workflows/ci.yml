@@ -67,7 +67,6 @@ jobs:
           RB_S3_BUCKET=reconbench-local \
           RB_S3_API_ACCESS_KEY=reconbench-local \
           RB_S3_API_SECRET_KEY="$MINIO_ROOT_PASSWORD" \
-          RB_PUBLIC_BASE_URL=http://localhost:5173 \
           uv run --project backend python scripts/wait_for_services.py --attempts 60 --delay 2
 
       - name: Verify database and object store
@@ -78,7 +77,6 @@ jobs:
           RB_S3_BUCKET=reconbench-local \
           RB_S3_API_ACCESS_KEY=reconbench-local \
           RB_S3_API_SECRET_KEY="$MINIO_ROOT_PASSWORD" \
-          RB_PUBLIC_BASE_URL=http://localhost:5173 \
           uv run --project backend pytest backend/tests/integration -q
 
       - name: Run Procrastinate lifecycle spike

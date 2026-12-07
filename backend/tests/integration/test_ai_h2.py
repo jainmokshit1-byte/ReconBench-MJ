@@ -685,7 +685,6 @@ def _case_client(engine: Engine, world: World) -> TestClient:
         s3_bucket="synthetic-h2",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,

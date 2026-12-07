@@ -13,7 +13,6 @@ def test_required_settings_fail_when_unconfigured(monkeypatch: pytest.MonkeyPatc
         "RB_S3_BUCKET",
         "RB_S3_API_ACCESS_KEY",
         "RB_S3_API_SECRET_KEY",
-        "RB_PUBLIC_BASE_URL",
     ):
         monkeypatch.setenv(name, "")
 
@@ -29,7 +28,6 @@ def test_unknown_extraction_engine_fails_at_startup(monkeypatch: pytest.MonkeyPa
         ("RB_S3_BUCKET", "synthetic"),
         ("RB_S3_API_ACCESS_KEY", "synthetic"),
         ("RB_S3_API_SECRET_KEY", "synthetic"),
-        ("RB_PUBLIC_BASE_URL", "http://localhost:8000"),
     ):
         monkeypatch.setenv(name, value)
 

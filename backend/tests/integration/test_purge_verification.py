@@ -427,7 +427,6 @@ def _run_task(engine: Engine, name: str, *args: str) -> None:
         s3_region="us-east-1",
         s3_api_access_key="fake-key",  # type: ignore[call-arg]
         s3_api_secret_key="fake-secret",  # type: ignore[call-arg]
-        public_base_url="http://localhost:5173",
     )
     _app, queue = register_ingestion_tasks(settings, engine, s3_client=None)
     queue.tasks[name].func(SimpleNamespace(job=SimpleNamespace(id=1, attempts=1)), *args)
@@ -651,7 +650,6 @@ def test_the_object_delete_retry_job_is_queued_with_its_keys_and_retries_until_i
         s3_region="us-east-1",
         s3_api_access_key="fake-key",  # type: ignore[call-arg]
         s3_api_secret_key="fake-secret",  # type: ignore[call-arg]
-        public_base_url="http://localhost:5173",
     )
     s3 = _FakeS3()
     _app, queue = register_ingestion_tasks(settings, scratch_engine, s3_client=s3)

@@ -632,7 +632,6 @@ class Stack:
             "RB_S3_BUCKET": "reconbench-demo",
             "RB_S3_API_ACCESS_KEY": "demo-minio",
             "RB_S3_API_SECRET_KEY": self.s3_secret,
-            "RB_PUBLIC_BASE_URL": f"http://127.0.0.1:{self.api_port}",
             "RB_PDF_OCR_LANGUAGES": "eng",
             "RB_AI_EXTERNAL_CALLS": "disabled",
             "RB_LOG_LEVEL": "INFO",

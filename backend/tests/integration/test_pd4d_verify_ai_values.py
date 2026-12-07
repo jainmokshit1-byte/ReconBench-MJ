@@ -392,7 +392,6 @@ def test_the_verify_endpoint_needs_the_loaded_version_and_one_clear_choice(
         s3_bucket="synthetic-pd4d",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,

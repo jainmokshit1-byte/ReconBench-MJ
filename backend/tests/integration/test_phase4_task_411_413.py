@@ -506,7 +506,6 @@ def _worker_test_settings(engine: Engine) -> Settings:
         s3_bucket="reconbench-worker-test",
         s3_api_access_key="synthetic-access-key",
         s3_api_secret_key="synthetic-secret-key",
-        public_base_url="http://localhost:5173",
     )
 
 

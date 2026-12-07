@@ -126,7 +126,6 @@ def test_configuration_versions_stale_writes_audit_and_reason_catalogue(
         s3_bucket="synthetic-test",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,

@@ -276,7 +276,6 @@ def test_the_general_worker_schedules_both_upkeep_tasks(scratch_engine: Engine) 
         s3_region="us-east-1",
         s3_api_access_key="fake-key",  # type: ignore[call-arg]
         s3_api_secret_key="fake-secret",  # type: ignore[call-arg]
-        public_base_url="http://localhost:5173",
     )
     app, _queue = register_ingestion_tasks(settings, scratch_engine, s3_client=None)
 

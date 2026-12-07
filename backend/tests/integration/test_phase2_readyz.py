@@ -41,7 +41,6 @@ def test_readyz_requires_current_alembic_head(monkeypatch: pytest.MonkeyPatch) -
         s3_bucket="synthetic-test",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="http://localhost:5173",
     )
     app = create_app(settings)
     engine = sa.create_engine(database_url)
