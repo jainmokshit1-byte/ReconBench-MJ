@@ -189,12 +189,6 @@ def test_prompt_versions_are_per_reader_and_per_variant() -> None:
         "gemini_q2": "vision.prompt.v4.q2.gemini",
         "qwen": "vision.prompt.v4.qwen",
         "qwen_q2": "vision.prompt.v4.q2.qwen",
-        "qwen_v5": "vision.prompt.v5.qwen",
-        "qwen_v6": "vision.prompt.v6.qwen",
-        "qwen_v7": "vision.prompt.v7.qwen",
-        "qwen_v8": "vision.prompt.v8.qwen",
-        "qwen_v9": "vision.prompt.v9.qwen",
-        "qwen_v4c": "vision.prompt.v4c.qwen",
     }
     assert VISION_PROMPT_VERSIONS == {
         "vision_gemini": "vision.prompt.v4.gemini",
