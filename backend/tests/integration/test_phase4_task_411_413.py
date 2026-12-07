@@ -521,7 +521,6 @@ def _start_application_worker(engine: Engine, log_path: Path) -> subprocess.Pope
             "RB_S3_BUCKET": settings.s3_bucket,
             "RB_S3_API_ACCESS_KEY": settings.s3_api_access_key.get_secret_value(),
             "RB_S3_API_SECRET_KEY": settings.s3_api_secret_key.get_secret_value(),
-            "RB_PUBLIC_BASE_URL": settings.public_base_url,
             "RB_ENV": "ci",
             "RB_RECONCILIATION_PROCESSES": "1",
         }

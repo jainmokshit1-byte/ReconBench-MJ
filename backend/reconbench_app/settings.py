@@ -46,7 +46,6 @@ class Settings(BaseSettings):
     ai_vllm_endpoints: str | None = Field(default=None, validation_alias="RB_AI_VLLM_ENDPOINTS")
     ai_limits_file: Path | None = Field(default=None, validation_alias="RB_AI_LIMITS_FILE")
     ai_price_file: Path | None = Field(default=None, validation_alias="RB_AI_PRICE_FILE")
-    public_base_url: str
     pdf_ocr_languages: str = Field(
         default="eng",
         pattern=r"^[a-z0-9_]+(?:\+[a-z0-9_]+)*$",
@@ -74,8 +73,6 @@ class Settings(BaseSettings):
         validation_alias="RB_RECONCILIATION_PROCESSES",
     )
     log_level: str = "INFO"
-    otel_exporter_otlp_endpoint: str | None = None
-    sentry_dsn: str | None = None
 
     def model_post_init(self, __context: object) -> None:
         self.deployment_gate()
