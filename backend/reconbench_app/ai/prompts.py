@@ -54,6 +54,11 @@ VisionPromptVariant = Literal[
     "gemini_q2",
     "qwen",
     "qwen_q2",
+    # TEMPORARY (PAN A/B benchmark, 7 Dec 2026): remove with the benchmark code.
+    "qwen_panab_base",
+    "qwen_panab_syn",
+    "qwen_q2_panab_base",
+    "qwen_q2_panab_syn",
 ]
 VISION_PROMPT_VARIANTS: Mapping[str, str] = MappingProxyType(
     {
@@ -61,11 +66,19 @@ VISION_PROMPT_VARIANTS: Mapping[str, str] = MappingProxyType(
         "gemini_q2": "vision.prompt.v4.q2.gemini",
         "qwen": "vision.prompt.v4.qwen",
         "qwen_q2": "vision.prompt.v4.q2.qwen",
+        # TEMPORARY (PAN A/B benchmark, 7 Dec 2026): own labels so no cached answer is
+        # reused; base = the production text, syn = only the example GSTIN replaced.
+        "qwen_panab_base": "vision.prompt.v4.qwen.panab-base",
+        "qwen_panab_syn": "vision.prompt.v4.qwen.panab-syn",
+        "qwen_q2_panab_base": "vision.prompt.v4.q2.qwen.panab-base",
+        "qwen_q2_panab_syn": "vision.prompt.v4.q2.qwen.panab-syn",
     }
 )
 
 
-_Q2_VARIANTS = frozenset({"gemini_q2", "qwen_q2"})
+_Q2_VARIANTS = frozenset(
+    {"gemini_q2", "qwen_q2", "qwen_q2_panab_base", "qwen_q2_panab_syn"}  # TEMPORARY: PAN A/B
+)
 
 
 def vision_schema_version(variant: str) -> str:
@@ -439,12 +452,35 @@ _VISION_SYSTEMS: Mapping[str, str] = MappingProxyType(
         "gemini_q2": VISION_SYSTEM_Q2,
         "qwen": VISION_SYSTEM_QWEN,
         "qwen_q2": VISION_SYSTEM_QWEN_Q2,
+        # TEMPORARY (PAN A/B benchmark, 7 Dec 2026)
+        "qwen_panab_base": VISION_SYSTEM_QWEN,
+        "qwen_panab_syn": VISION_SYSTEM_QWEN,
+        "qwen_q2_panab_base": VISION_SYSTEM_QWEN_Q2,
+        "qwen_q2_panab_syn": VISION_SYSTEM_QWEN_Q2,
     }
 )
+
+# TEMPORARY (PAN A/B benchmark, 7 Dec 2026): the candidate example differs from the
+# production one only in the supplier GSTIN.
+_PANAB_SYNTHETIC_GSTIN = "29ZZZCZ9999Z1Z" + calculate_gstin_checksum("29ZZZCZ9999Z1Z")
+
+
+def _panab_swap(example: Mapping[str, Any]) -> Mapping[str, Any]:
+    text = json.dumps(dict(example))
+    assert text.count(_SYNTHETIC_SUPPLIER_GSTIN) == 1
+    swapped = json.loads(text.replace(_SYNTHETIC_SUPPLIER_GSTIN, _PANAB_SYNTHETIC_GSTIN))
+    return MappingProxyType(swapped)
+
+
 _VISION_EXAMPLES: Mapping[str, Mapping[str, Any]] = MappingProxyType(
     {
         "qwen": QWEN_EXAMPLE,
         "qwen_q2": QWEN_EXAMPLE_Q2,
+        # TEMPORARY (PAN A/B benchmark, 7 Dec 2026)
+        "qwen_panab_base": QWEN_EXAMPLE,
+        "qwen_panab_syn": _panab_swap(QWEN_EXAMPLE),
+        "qwen_q2_panab_base": QWEN_EXAMPLE_Q2,
+        "qwen_q2_panab_syn": _panab_swap(QWEN_EXAMPLE_Q2),
     }
 )
 
