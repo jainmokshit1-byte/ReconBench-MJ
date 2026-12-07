@@ -451,7 +451,7 @@ def test_a_po_of_another_supplier_gstin_stays_suggested() -> None:
 
 
 def test_an_invoice_gstin_with_a_bad_checksum_stays_suggested() -> None:
-    bad = "27AAPFU0939F1ZX"
+    bad = "27ZZZFZ0011Z1ZX"
     results = _run(invoice=_invoice([d4._ref("po", d4.PO_NO)], gstin=bad), po=_po_doc(gstin=bad))
     _assert_suggested(results)
 

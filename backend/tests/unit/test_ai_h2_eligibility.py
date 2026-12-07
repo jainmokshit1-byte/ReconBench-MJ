@@ -56,14 +56,14 @@ def _line(description: str, po_description: str = "Widget") -> h2.LineCandidate:
 
 def test_batches_are_contiguous_capped_and_redacted() -> None:
     lines = [_line(f"Widget {index}") for index in range(45)]
-    lines[0] = _line("Widget ref 27AAPFU0939F1ZV contact buyer@example.com")
+    lines[0] = _line("Widget ref 27ZZZFZ0011Z1ZS contact buyer@example.com")
 
     built = h2.batches(lines, 20)
 
     assert [(batch.start, len(batch.pairs)) for batch in built] == [(0, 20), (20, 20), (40, 5)]
     assert [pair.pair_id for pair in built[2].pairs] == ["p1", "p2", "p3", "p4", "p5"]
     first = built[0].pairs[0].invoice_text
-    assert "27AAPFU0939F1ZV" not in first and "buyer@example.com" not in first
+    assert "27ZZZFZ0011Z1ZS" not in first and "buyer@example.com" not in first
     assert built[0].redacted and not built[1].redacted
     # Quantities, rates and amounts are never part of the text.
     assert "Item code: SKU-1" in built[1].pairs[0].invoice_text

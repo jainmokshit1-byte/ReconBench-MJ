@@ -30,7 +30,7 @@ def _write_synthetic_bundle(folder: Path) -> Path:
     (folder / "po" / "po.xml").write_text(
         """<PurchaseOrder>
           <OrderNo>PO-SYN-1</OrderNo><OrderDate>2026-04-01</OrderDate>
-          <Supplier>Example Components</Supplier><SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN>
+          <Supplier>Example Components</Supplier><SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN>
           <Status>Open</Status>
           <Line><Description>Steel Washer M8</Description><ItemCode>W-M8</ItemCode>
             <Qty>10</Qty><Rate>100</Rate><Amount>1000</Amount><Unit>NOS</Unit></Line>
@@ -40,7 +40,7 @@ def _write_synthetic_bundle(folder: Path) -> Path:
     (folder / "grn" / "grn.xml").write_text(
         """<GRN>
           <GRNNo>GRN-SYN-1</GRNNo><GRNDate>2026-04-02</GRNDate>
-          <Supplier>Example Components</Supplier><SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN>
+          <Supplier>Example Components</Supplier><SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN>
           <POReference>PO-SYN-1</POReference>
           <Line><Description>Steel Washer M8</Description><ItemCode>W-M8</ItemCode>
             <ReceivedQty>10</ReceivedQty><AcceptedQty>10</AcceptedQty><Unit>NOS</Unit></Line>
@@ -50,7 +50,7 @@ def _write_synthetic_bundle(folder: Path) -> Path:
     (folder / "invoice" / "invoice.xml").write_text(
         """<Invoice>
           <InvoiceNo>INV-SYN-1</InvoiceNo><InvoiceDate>2026-04-03</InvoiceDate>
-          <Supplier>Example Components</Supplier><SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN>
+          <Supplier>Example Components</Supplier><SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN>
           <POReference>PO-SYN-1</POReference>
           <TaxableValue>1000</TaxableValue><CGST>90</CGST><SGST>90</SGST>
           <InvoiceTotal>1180</InvoiceTotal>

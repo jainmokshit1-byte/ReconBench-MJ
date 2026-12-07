@@ -57,7 +57,7 @@ const originalVersion: Record<string, unknown> = {
     doc_no: "INV-1",
     doc_date: "2026-04-01",
     vendor_name: "Example Vendor",
-    vendor_gstin: "27AAPFU0939F1ZV",
+    vendor_gstin: "27ZZZFZ0011Z1ZS",
     buyer_gstin: null,
     currency: "INR",
     po_refs: [],

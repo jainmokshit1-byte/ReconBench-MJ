@@ -53,7 +53,7 @@ SENTINEL_KEY = "AIzaSyD-synthetic-h1-key-000000000000000"
 MODEL = "gemini-3.8-flash"
 APPROVAL = "SYNTHETIC-TEST-APPROVAL-1"
 CSRF = "synthetic-csrf"
-GSTIN = "27AAPFU0939F1ZV"
+GSTIN = "27ZZZFZ0011Z1ZS"
 EMAIL = "billing@h1-synthetic.example"
 PAGE_ONE = (
     "Tax Invoice",
@@ -735,7 +735,7 @@ def test_csv_invoices_are_not_eligible(make_world: Any) -> None:
     csv_content = (
         b"Invoice No,Invoice Date,Vendor Name,Vendor GSTIN,Description,HSN,UOM,Quantity,Rate,"
         b"Amount,Taxable Total,CGST,SGST,Grand Total\n"
-        b"H1-CSV-001,01/04/2026,Synthetic H1 Traders,27AAPFU0939F1ZV,Widget,8471,NOS,"
+        b"H1-CSV-001,01/04/2026,Synthetic H1 Traders,27ZZZFZ0011Z1ZS,Widget,8471,NOS,"
         b"2,100,200,200,18,18,236\n"
     )
     _upload(world, csv_content, name="h1-invoice.csv")

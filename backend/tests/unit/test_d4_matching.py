@@ -37,8 +37,8 @@ def resolve_links(documents: Any, purchase_orders: Any, config: MappingConfig | 
 
 
 VENDOR = UUID(int=100)
-GSTIN = "27AAPFU0939F1ZV"
-OTHER_GSTIN = "29AAPFU0939F1ZR"
+GSTIN = "27ZZZFZ0011Z1ZS"
+OTHER_GSTIN = "29ZZZFZ0011Z1ZO"
 PO_NO = "PO/26-27/08-081"
 GRN_NO = "GRN/BCSL/25-26/08-072"
 

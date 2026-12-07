@@ -19,8 +19,8 @@ from scripts.accuracy_attribution import Party, attribute, header_stage, scan_la
 from scripts.accuracy_bench import Truth, TruthDocument, TruthFile
 from tests.support.layouts import gstin
 
-VENDOR = gstin("29AABCU9603R1Z")
-BUYER = gstin("27AAPFU0939F1Z")
+VENDOR = gstin("29ZZZCZ0008Z1Z")
+BUYER = gstin("27ZZZFZ0011Z1Z")
 PARTY = Party(gstins=frozenset({BUYER}), names=("SYNTHETIC BUYER PVT LTD",))
 PAGE_TEXT = "\n".join(
     (

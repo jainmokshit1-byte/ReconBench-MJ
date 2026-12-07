@@ -39,7 +39,7 @@ from tests.integration.test_phase4_task_411_413 import (
 
 __all__ = ["scratch_engine"]
 
-_OTHER_GSTIN = "29AABCU9603R1ZJ"
+_OTHER_GSTIN = "29ZZZCZ0008Z1ZP"
 
 
 def _value(value: Any) -> FieldValue[Any]:

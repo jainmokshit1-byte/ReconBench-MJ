@@ -106,9 +106,9 @@ def test_invalid_overrides_are_rejected(overrides: dict[str, Any]) -> None:
 
 def test_buyer_gstin_check_digit_is_validated() -> None:
     body = copy.deepcopy(DEFAULT_CONFIG)
-    body["engine"]["buyer_entities"] = [{"gstin": "27AAPFU0939F1ZV", "name": "Valid"}]
+    body["engine"]["buyer_entities"] = [{"gstin": "27ZZZFZ0011Z1ZS", "name": "Valid"}]
     ConfigurationBody.model_validate(body)
-    body["engine"]["buyer_entities"] = [{"gstin": "27AAPFU0939F1ZW", "name": "Bad check digit"}]
+    body["engine"]["buyer_entities"] = [{"gstin": "27ZZZFZ0011Z1ZW", "name": "Bad check digit"}]
     with pytest.raises(ValidationError):
         ConfigurationBody.model_validate(body)
 

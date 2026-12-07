@@ -46,7 +46,7 @@ from sqlalchemy.engine import Engine, make_url
 ROOT = Path(__file__).resolve().parents[3]
 _SAFE_DATABASE_NAME = re.compile(r"^reconbench_phase4_gate_[0-9a-f]{12}$")
 _VENDOR_NAME = "Synthetic Accuracy Fixtures Pvt Ltd"
-_GSTIN = "27AAPFU0939F1ZV"
+_GSTIN = "27ZZZFZ0011Z1ZS"
 _HSN = "8471"
 
 
@@ -919,7 +919,7 @@ def _insert_5000_benchmark_invoices(
                     "vendor_name": _VENDOR_NAME,
                     "vendor_name_norm": "synthetic accuracy fixtures pvt ltd",
                     "vendor_gstin": _GSTIN,
-                    "vendor_pan": "AAPFU0939F",
+                    "vendor_pan": "ZZZFZ0011Z",
                     "vendor_state_code": "27",
                     "currency": "INR",
                     "taxable_total": taxable,

@@ -6,7 +6,7 @@ whose words are laid out left to right at a fixed character width:
 
     page(
         row(100, (1000, "TAX INVOICE")),
-        row(300, (100, "GSTIN: 29AABCU9603R1ZJ"), conf=60),
+        row(300, (100, "GSTIN: 29ZZZCZ0008Z1ZP"), conf=60),
     )
 
 ``word`` gives full control over one box (text, x, y, w, h, conf). Values are

@@ -32,7 +32,7 @@ from tests.integration.test_phase4_task_411_413 import (
 __all__ = ["scratch_engine"]
 
 _INVOICE_MAPPING = {"PO Ref": "po_refs", "Invoice No": "doc_no", "Invoice Date": "doc_date"}
-_OTHER_GSTIN = "29AABCU9603R1ZJ"
+_OTHER_GSTIN = "29ZZZCZ0008Z1ZP"
 
 
 def _invoice(

@@ -55,7 +55,7 @@ def _legacy_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
 SENTINEL_KEY = "AIzaSyD-synthetic-h3-key-000000000000000"
 MODEL = "gemini-3.8-flash"
 APPROVAL = "SYNTHETIC-TEST-APPROVAL-1"
-GSTIN = "27AAPFU0939F1ZV"
+GSTIN = "27ZZZFZ0011Z1ZS"
 ITEM = "Dell Latitude 5440 Laptop"
 INVOICE_DATE = date(2026, 4, 10)
 PO_DATE = date(2026, 4, 1)

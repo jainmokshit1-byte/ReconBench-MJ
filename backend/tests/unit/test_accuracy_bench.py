@@ -38,8 +38,8 @@ from scripts.accuracy_bench import (
     simulate_vendors,
 )
 
-BUYER = "27AAPFU0939F1ZV"
-SUPPLIER = "29AABCU9603R1ZJ"
+BUYER = "27ZZZFZ0011Z1ZS"
+SUPPLIER = "29ZZZCZ0008Z1ZP"
 
 
 def _field(value: Any, confidence: str = "0.99") -> FieldValue[Any]:

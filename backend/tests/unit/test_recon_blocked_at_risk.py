@@ -86,7 +86,7 @@ def test_a_linked_duplicate_has_no_at_risk_amount() -> None:
             _record(3, _document(PO, DocType.PO)),
         ),
         links=(_link(10, 1), _link(11, 2)),
-        vendor_pan_by_id={VENDOR: "AAPFU0939F"},
+        vendor_pan_by_id={VENDOR: "ZZZFZ0011Z"},
     )
     results = evaluate(snapshot, ReconciliationConfig(), date(2026, 2, 10))
     duplicates = [case for case in results if case.status is CaseStatus.DUPLICATE]
@@ -103,7 +103,7 @@ def test_a_partly_linked_unlinked_case_has_no_at_risk_amount() -> None:
             _record(3, _document(PO, DocType.PO)),
         ),
         links=(_link(10, 1, line_no=1),),
-        vendor_pan_by_id={VENDOR: "AAPFU0939F"},
+        vendor_pan_by_id={VENDOR: "ZZZFZ0011Z"},
     )
     [case] = evaluate(snapshot, ReconciliationConfig(), date(2026, 2, 10))
     assert case.status is CaseStatus.UNLINKED

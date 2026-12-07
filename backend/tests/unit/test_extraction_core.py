@@ -46,8 +46,8 @@ from reconbench_core.extraction.verify import (
 from reconbench_core.schema import DocType
 
 D = Decimal
-VENDOR_GSTIN = "27AABCP6338G1ZD"
-BUYER_GSTIN = "27AACCB3357N1ZE"
+VENDOR_GSTIN = "27ZZZCZ0007Z1ZU"
+BUYER_GSTIN = "27ZZZCZ0009Z1ZS"
 
 # --- values --------------------------------------------------------------------------------
 
@@ -86,9 +86,9 @@ def test_find_dates_handles_indian_formats_without_swallowing_neighbours() -> No
 
 def test_gstin_repair_is_checksum_verified_and_unique() -> None:
     assert read_gstin(VENDOR_GSTIN).value == VENDOR_GSTIN
-    repaired = read_gstin("GSTIN: 27AABCP6338GIZD")
+    repaired = read_gstin("GSTIN: 27ZZZCZ0007ZIZU")
     assert repaired is not None and repaired.value == VENDOR_GSTIN and repaired.repaired
-    assert read_gstin("27AABCP6338G1ZX") is None
+    assert read_gstin("27ZZZCZ0007Z1ZX") is None
 
 
 @pytest.mark.parametrize(

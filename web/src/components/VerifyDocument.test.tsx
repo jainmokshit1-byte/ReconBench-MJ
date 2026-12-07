@@ -35,7 +35,7 @@ function correctionFixture(docType: "po" | "grn", documentId: string): DocumentD
     doc_no: document["doc_no"],
     doc_date: "2026-10-08",
     vendor_name: "Synthetic Supplier",
-    vendor_gstin: "27AAPFU0939F1ZV",
+    vendor_gstin: "27ZZZFZ0011Z1ZS",
     buyer_gstin: null,
     currency: "INR",
     taxable_total: "100.00",

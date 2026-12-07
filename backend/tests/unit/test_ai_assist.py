@@ -83,7 +83,7 @@ def test_scn_20_hostile_stub_cannot_change_engine_result() -> None:
                 DocType.PO,
                 "<PurchaseOrder><OrderNo>PO-1</OrderNo><OrderDate>2026-04-02</OrderDate>"
                 "<Status>open</Status><Supplier>Vendor Alpha</Supplier>"
-                "<SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN><TaxableTotal>100</TaxableTotal>"
+                "<SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN><TaxableTotal>100</TaxableTotal>"
                 "<Line><Description>Widget A</Description><HSN>8471</HSN><Unit>NOS</Unit>"
                 "<Qty>1</Qty><Rate>100</Rate><Amount>100</Amount></Line></PurchaseOrder>",
             ),
@@ -91,7 +91,7 @@ def test_scn_20_hostile_stub_cannot_change_engine_result() -> None:
                 DocType.GRN,
                 "<GRN><GRNNo>GRN-1</GRNNo><GRNDate>2026-04-02</GRNDate>"
                 "<POReference>PO-1</POReference><Supplier>Vendor Alpha</Supplier>"
-                "<SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN>"
+                "<SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN>"
                 "<Line><Description>Widget A</Description><HSN>8471</HSN><Unit>NOS</Unit>"
                 "<ReceivedQty>1</ReceivedQty><AcceptedQty>1</AcceptedQty>"
                 "<RejectedQty>0</RejectedQty></Line></GRN>",
@@ -100,7 +100,7 @@ def test_scn_20_hostile_stub_cannot_change_engine_result() -> None:
                 DocType.INVOICE,
                 "<Invoice><InvoiceNo>INV-1</InvoiceNo><InvoiceDate>2026-04-03</InvoiceDate>"
                 "<POReference>PO-1</POReference><Supplier>Vendor Alpha</Supplier>"
-                "<SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN><TaxableTotal>100</TaxableTotal>"
+                "<SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN><TaxableTotal>100</TaxableTotal>"
                 "<CGST>9</CGST><SGST>9</SGST><InvoiceTotal>118</InvoiceTotal>"
                 "<Line><Description>Widget A</Description><HSN>8471</HSN><Unit>NOS</Unit>"
                 "<Qty>1</Qty><Rate>100</Rate><Amount>100</Amount><GSTRate>18</GSTRate>"

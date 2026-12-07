@@ -14,7 +14,7 @@ from tests.support.layouts import gstin
 def _custom_body() -> dict[str, Any]:
     body = copy.deepcopy(DEFAULT_CONFIG)
     body["engine"]["buyer_entities"] = [
-        {"name": "Synthetic Buyer Pvt Ltd", "gstin": gstin("27AABCS1234Q1Z")}
+        {"name": "Synthetic Buyer Pvt Ltd", "gstin": gstin("27ZZCCC0001W1Z")}
     ]
     body["engine"]["uom"]["aliases"] = {"PCS.": "NOS", "BOXES": "BOX"}
     body["engine"]["gst_slabs"] = [{"rate": "5"}, {"rate": "18"}]
@@ -41,7 +41,7 @@ def test_bench_and_upload_build_identical_hints(
 def test_custom_config_reaches_the_hints() -> None:
     hints = parser_hints(DocType.INVOICE, FileFormat.PDF, _custom_body())
 
-    assert [entity.gstin for entity in hints.buyer_entities] == [gstin("27AABCS1234Q1Z")]
+    assert [entity.gstin for entity in hints.buyer_entities] == [gstin("27ZZCCC0001W1Z")]
     assert hints.uom_aliases["BOXES"] == "BOX"
     assert set(hints.gst_rates) == {5, 18}
     assert hints.max_pages == 7

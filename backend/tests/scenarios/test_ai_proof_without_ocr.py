@@ -389,7 +389,7 @@ def test_a_valid_gstin_of_another_vendor_is_not_proved() -> None:
 
 
 def test_an_invalid_gstin_checksum_is_not_proved() -> None:
-    invoice = _invoice(lambda d: _header(d, vendor_gstin="27AAPFU0939F1ZW"))
+    invoice = _invoice(lambda d: _header(d, vendor_gstin="27ZZZFZ0011Z1ZW"))
     result = _run(invoice)
     assert "vendor_gstin" not in _proved(result)
     assert result.status not in _MATCHED

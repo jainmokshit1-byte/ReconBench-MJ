@@ -9,8 +9,8 @@ from reconbench_core.parsers.types import BuyerEntityHint, ParseResult, ParserHi
 from reconbench_core.schema import DocType, FileFormat
 from tests.support.layouts import document, gstin, page, row
 
-VENDOR = gstin("29AABCU9603R1Z")
-BUYER = gstin("27AAPFU0939F1Z")
+VENDOR = gstin("29ZZZCZ0008Z1Z")
+BUYER = gstin("27ZZZFZ0011Z1Z")
 ENTITIES = (BuyerEntityHint(gstin=BUYER, name="Synthetic Buyer Pvt Ltd"),)
 
 

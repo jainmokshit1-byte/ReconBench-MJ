@@ -97,7 +97,7 @@ def _categories(words: list[WordBox]) -> dict[str, int]:
         (("Account", "Number:", "1234", "5678", "9012"), "bank_account"),
         (("IFSC", "Code:", "SBIN0001234"), "ifsc"),
         (("IFSC:", "SBINO001234"), "ifsc"),
-        (("PAN:", "AAPFU0939F"), "pan"),
+        (("PAN:", "ZZZFZ0011Z"), "pan"),
     ],
 )
 def test_sensitive_words_are_masked(texts: tuple[str, ...], category: str) -> None:

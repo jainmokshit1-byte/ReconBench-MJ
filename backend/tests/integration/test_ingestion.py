@@ -68,21 +68,21 @@ from sqlalchemy.exc import IntegrityError
 _CSV = (
     b"Invoice No,Invoice Date,Vendor Name,Vendor GSTIN,Description,HSN,UOM,Quantity,Rate,"
     b"Amount,Taxable Total,CGST,SGST,Grand Total\n"
-    b"INV-2026-001,01/04/2026,Acme Components Pvt Ltd,27AAPFU0939F1ZV,Widget A,8471,NOS,"
+    b"INV-2026-001,01/04/2026,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,Widget A,8471,NOS,"
     b"2,100,200,200,18,18,236\n"
 )
 
 _PO_CSV = (
     b"PO No,Order Date,Vendor Name,Vendor GSTIN,Currency,Taxable Total,Grand Total,Line No,"
     b"Description,HSN,UOM,Quantity,Rate,Amount\n"
-    b"PO-2026-001,01/04/2026,Acme Components Pvt Ltd,27AAPFU0939F1ZV,INR,200,236,1,"
+    b"PO-2026-001,01/04/2026,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,INR,200,236,1,"
     b"Widget A,8471,NOS,2,100,200\n"
 )
 
 _LINKABLE_INVOICE_CSV = (
     b"Invoice No,Invoice Date,PO Ref,Vendor Name,Vendor GSTIN,Currency,Taxable Total,Grand Total,"
     b"Line No,Description,HSN,UOM,Quantity,Rate,Amount\n"
-    b"INV-2026-002,02/04/2026,PO-2026-001,Acme Components Pvt Ltd,27AAPFU0939F1ZV,INR,"
+    b"INV-2026-002,02/04/2026,PO-2026-001,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,INR,"
     b"200,236,1,Widget A,8471,NOS,2,100,200\n"
 )
 
@@ -90,14 +90,14 @@ _BETA_PO_CSV = (
     b"PO No,Order Date,Vendor Name,Vendor GSTIN,Currency,Taxable Total,Grand Total,"
     b"PO Status,Line No,"
     b"Description,HSN,UOM,Quantity,Rate,Amount\n"
-    b"PO-2026-777,03/04/2026,Acme Components Pvt Ltd,27AAPFU0939F1ZV,INR,100,118,open,1,"
+    b"PO-2026-777,03/04/2026,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,INR,100,118,open,1,"
     b"Widget B,8471,NOS,2,50,100\n"
 )
 
 _BETA_INVOICE_CSV = (
     b"Invoice No,Invoice Date,PO Ref,Vendor Name,Vendor GSTIN,Currency,Taxable Total,Grand Total,"
     b"CGST,SGST,Line No,Description,HSN,UOM,Quantity,Rate,Amount\n"
-    b"APR-26-INV-901,03/04/2026,PO-2026-777,Acme Components Pvt Ltd,27AAPFU0939F1ZV,INR,"
+    b"APR-26-INV-901,03/04/2026,PO-2026-777,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,INR,"
     b"100,118,9,9,1,Widget B,8471,NOS,2,50,100\n"
 )
 
@@ -119,7 +119,7 @@ _CONTENT_INVOICE_NO_PO_REF_CSV = (
 _BETA_GRN_CSV = (
     b"GRN No,GRN Date,PO Ref,Vendor Name,Vendor GSTIN,Currency,Line No,Description,HSN,UOM,"
     b"Received Qty,Accepted Qty,Rejected Qty,Rate,Amount\n"
-    b"GRN-2026-777,05/04/2026,PO-2026-777,Acme Components Pvt Ltd,27AAPFU0939F1ZV,INR,1,"
+    b"GRN-2026-777,05/04/2026,PO-2026-777,Acme Components Pvt Ltd,27ZZZFZ0011Z1ZS,INR,1,"
     b"Widget B,8471,NOS,2,2,0,50,100\n"
 )
 
@@ -473,7 +473,7 @@ def test_csv_upload_is_queued_parsed_and_duplicate_upload_is_idempotent(
                     .where(
                         metadata.tables["vendor_gstin"].c.workspace_id == workspace_id,
                         metadata.tables["vendor_gstin"].c.vendor_id == resolved_vendor_id,
-                        metadata.tables["vendor_gstin"].c.gstin == "27AAPFU0939F1ZV",
+                        metadata.tables["vendor_gstin"].c.gstin == "27ZZZFZ0011Z1ZS",
                     )
                 )
                 == 1
@@ -1576,7 +1576,7 @@ def test_csv_upload_is_queued_parsed_and_duplicate_upload_is_idempotent(
                     workspace_id=workspace_id,
                     canonical_name="Acme Components Legacy",
                     normalized_name="acme components legacy",
-                    pan="AAPFU0939F",
+                    pan="ZZZFZ0011Z",
                     anchor="pan",
                     created_by_rule="manual",
                 )
@@ -2196,7 +2196,7 @@ def test_csv_upload_is_queued_parsed_and_duplicate_upload_is_idempotent(
             "Invoice No: SYN-PDF-001",
             "Invoice Date: 2026-04-02",
             "Supplier: Synthetic PDF Vendor",
-            "Vendor GSTIN: 27AAPFU0939F1ZV",
+            "Vendor GSTIN: 27ZZZFZ0011Z1ZS",
             "PO Reference: SYN-PO-0142",
             "Quantity: 1",
             "Rate: 100",

@@ -28,8 +28,8 @@ const managerContext: AuthContextValue = {
 const vendor = {
   id: vendorId,
   canonical_name: "Acme Components",
-  gstins: ["27AAPFU0939F1ZV"],
-  pan: "AAPFU0939F",
+  gstins: ["27ZZZFZ0011Z1ZS"],
+  pan: "ZZZFZ0011Z",
   anchor: "gstin",
   aliases: [],
   counts: { po: 1, grn: 0, invoice: 1, linked: 1, suggested: 0, unlinked: 0 },
@@ -100,7 +100,7 @@ describe("Mapping workflow", () => {
       doc_type: "invoice",
       doc_no: "INV-2026-009",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -177,7 +177,7 @@ describe("Mapping workflow", () => {
       doc_type: "invoice",
       doc_no: "INV-2026-002",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -198,7 +198,7 @@ describe("Mapping workflow", () => {
           doc_type: "po",
           doc_no: "PO-2026-001",
           vendor_name: "Acme Components",
-          vendor_gstin: "27AAPFU0939F1ZV",
+          vendor_gstin: "27ZZZFZ0011Z1ZS",
           links: [],
         }]) : response(200, [invoice]);
       }
@@ -214,7 +214,7 @@ describe("Mapping workflow", () => {
     renderMapping();
     const row = await screen.findByRole("row", { name: /INV-2026-002/ });
     expect(within(row).getByText("Acme Components")).toBeInTheDocument();
-    expect(within(row).getByText("GSTIN 27AAPFU0939F1ZV")).toBeInTheDocument();
+    expect(within(row).getByText("GSTIN 27ZZZFZ0011Z1ZS")).toBeInTheDocument();
     expect(within(row).queryByRole("alert")).not.toBeInTheDocument();
     expect(within(row).getByText("Auto")).toBeInTheDocument();
     expect(within(row).getByText(/labeled · link confidence 99%/)).toBeInTheDocument();
@@ -248,7 +248,7 @@ describe("Mapping workflow", () => {
       doc_type: "invoice",
       doc_no: "INV-2026-003",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -312,7 +312,7 @@ describe("Mapping workflow", () => {
     const base = {
       doc_type: "invoice",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -370,7 +370,7 @@ describe("Mapping workflow", () => {
       doc_no: "INV-GRN-CONFIRM",
       doc_type: "invoice",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -461,7 +461,7 @@ describe("Mapping workflow", () => {
       doc_type: "invoice",
       doc_no: "INV-WRONG-VENDOR",
       vendor_name: "Different Supplier",
-      vendor_gstin: "29AABCU9603R1ZM",
+      vendor_gstin: "29ZZZCZ0008Z1ZM",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",
@@ -508,7 +508,7 @@ describe("Mapping workflow", () => {
       doc_type: "invoice",
       doc_no: "INV-AI-1",
       vendor_name: "Acme Components",
-      vendor_gstin: "27AAPFU0939F1ZV",
+      vendor_gstin: "27ZZZFZ0011Z1ZS",
       doc_date: "2026-04-02",
       grand_total: "236.00",
       currency: "INR",

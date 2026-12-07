@@ -32,8 +32,8 @@ def _gstin(state: str, pan: str) -> str:
     return body + calculate_gstin_checksum(body)
 
 
-SUPPLIER = _gstin("27", "AAPFU0939F")
-OTHER = _gstin("27", "AABCS1234K")
+SUPPLIER = _gstin("27", "ZZZFZ0011Z")
+OTHER = _gstin("27", "ZZCCC0001X")
 
 
 @pytest.fixture(scope="module")
@@ -237,7 +237,7 @@ def test_person_creates_vendor_for_unregistered_supplier(engine: Engine) -> None
     assert created["canonical_name"] == "Small Service Works"
     assert (created["anchor"], created["name_status"], created["gstins"]) == ("name", "manual", [])
     with_gstin = mapping.create_vendor(actor, name="Other Supplies", gstin=OTHER.lower())
-    assert with_gstin["gstins"] == [OTHER] and with_gstin["pan"] == "AABCS1234K"
+    assert with_gstin["gstins"] == [OTHER] and with_gstin["pan"] == "ZZCCC0001X"
 
     with pytest.raises(ValueError, match="already belongs"):
         mapping.create_vendor(actor, name="Duplicate", gstin=OTHER)
@@ -266,7 +266,7 @@ def test_cleanup_repairs_a_pre_ac4_gstin_named_vendor(engine: Engine) -> None:
                 workspace_id=actor.workspace_id,
                 canonical_name=SUPPLIER,
                 normalized_name=SUPPLIER.casefold(),
-                pan="AAPFU0939F",
+                pan="ZZZFZ0011Z",
                 anchor="gstin",
                 created_by_rule="gstin",
             )
@@ -278,7 +278,7 @@ def test_cleanup_repairs_a_pre_ac4_gstin_named_vendor(engine: Engine) -> None:
                 vendor_id=vendor_id,
                 gstin=SUPPLIER,
                 state_code="27",
-                pan="AAPFU0939F",
+                pan="ZZZFZ0011Z",
                 checksum_ok=True,
             )
         )

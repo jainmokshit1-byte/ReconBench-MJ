@@ -145,15 +145,15 @@ def test_indian_number_formatter_keeps_requested_scale() -> None:
 
 
 def test_gstin_valid_and_invalid_checksum_vectors() -> None:
-    valid = validate_gstin("27 AAPFU0939F1ZV")
-    invalid = validate_gstin("27AAPFU0939F1ZW")
+    valid = validate_gstin("27 ZZZFZ0011Z1ZS")
+    invalid = validate_gstin("27ZZZFZ0011Z1ZW")
 
     assert valid.is_valid
     assert valid.state_code == "27"
-    assert valid.pan == "AAPFU0939F"
+    assert valid.pan == "ZZZFZ0011Z"
     assert invalid.format_valid
     assert not invalid.checksum_valid
-    assert not validate_gstin("27AAPFU0939F1Z").format_valid
+    assert not validate_gstin("27ZZZFZ0011Z1Z").format_valid
 
 
 def test_date_formats_and_same_file_majority() -> None:

@@ -83,7 +83,7 @@ def _case(state: LinkState, method: LinkMethod, confidence: str) -> CaseResult:
                 line_no=1,
             ),
         ),
-        vendor_pan_by_id={VENDOR: "AAPFU0939F"},
+        vendor_pan_by_id={VENDOR: "ZZZFZ0011Z"},
     )
     [case] = evaluate(snapshot, ReconciliationConfig(), date(2026, 2, 10))
     return case
@@ -174,7 +174,7 @@ def _case_with_grn(accepted: str, grn_links: tuple[ReconciliationLink, ...]) -> 
             _record(5, _grn(accepted)),
         ),
         links=(invoice_link, *grn_links),
-        vendor_pan_by_id={VENDOR: "AAPFU0939F"},
+        vendor_pan_by_id={VENDOR: "ZZZFZ0011Z"},
     )
     [case] = evaluate(snapshot, ReconciliationConfig(), date(2026, 2, 10))
     return case

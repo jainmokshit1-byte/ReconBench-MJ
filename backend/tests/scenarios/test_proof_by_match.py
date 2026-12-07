@@ -34,8 +34,8 @@ from reconbench_core.schema import (
 from tests.unit import test_phase4_reconciliation as recon_case
 
 _MATCHED = {CaseStatus.MATCHED, CaseStatus.MATCHED_FLAGS}
-_GSTIN = "27AAPFU0939F1ZV"
-_OTHER_GSTIN = "29AAGCB7383J1Z4"
+_GSTIN = "27ZZZFZ0011Z1ZS"
+_OTHER_GSTIN = "29ZZZCZ0010Z1ZV"
 _ON = ReconciliationConfig(proof_by_match="on")
 _LIFTED = {
     ReasonCode.AI_VALUE_UNVERIFIED,
@@ -353,7 +353,7 @@ def test_a_payment_value_the_readers_disagree_on_does_not_match(value: str) -> N
 
 
 def test_an_invalid_supplier_gstin_does_not_match() -> None:
-    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin="27AAPFU0939F1ZX"))
+    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin="27ZZZFZ0011Z1ZX"))
     _assert_not_proved(_case(invoice))
 
 

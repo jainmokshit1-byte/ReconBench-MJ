@@ -43,8 +43,8 @@ from tests.unit import test_phase4_reconciliation as recon_case
 from tests.unit.test_party_role_guard import _invoice as invoice_layout
 from tests.unit.test_party_role_guard import _po as po_layout
 
-VENDOR = gstin("29AABCU9603R1Z")
-BUYER = gstin("27AAPFU0939F1Z")
+VENDOR = gstin("29ZZZCZ0008Z1Z")
+BUYER = gstin("27ZZZFZ0011Z1Z")
 ENTITIES = (BuyerEntityHint(gstin=BUYER, name="Synthetic Buyer Pvt Ltd"),)
 
 

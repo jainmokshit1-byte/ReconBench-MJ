@@ -42,8 +42,8 @@ from reconbench_core.normalize.gstin import calculate_gstin_checksum
 from reconbench_core.parsers.types import BuyerEntityHint, ParserHints
 from reconbench_core.schema import DocType, Document, ReasonCode
 
-SUPPLIER = "27AAPFU0939F1Z" + calculate_gstin_checksum("27AAPFU0939F1Z")
-BUYER = "27AABCS1234Q1Z" + calculate_gstin_checksum("27AABCS1234Q1Z")
+SUPPLIER = "27ZZZFZ0011Z1Z" + calculate_gstin_checksum("27ZZZFZ0011Z1Z")
+BUYER = "27ZZCCC0001W1Z" + calculate_gstin_checksum("27ZZCCC0001W1Z")
 BUYERS = (BuyerEntityHint(gstin=BUYER, name="Synthetic Buyer Pvt Ltd"),)
 PAGES = {1: SentPage(1)}
 BOX = (100, 100, 120, 300)
@@ -382,7 +382,7 @@ def test_manual_structured_and_signed_qr_values_are_l0_and_untouched() -> None:
 
 
 def test_hard_validators_reject() -> None:
-    invalid = "27AAPFU0939F1Z0"
+    invalid = "27ZZZFZ0011Z1Z0"
     cases = (
         (_document({"vendor_gstin": BUYER}), "supplier_gstin", BUYER, "buyer_entity"),
         (_document({"vendor_gstin": invalid}), "supplier_gstin", invalid, "gstin_checksum"),
@@ -500,7 +500,7 @@ def test_crop_missing_or_disagreeing_keeps_l2_and_required_crop_false_allows_l1(
 
 
 def test_validator_failure_stays_blocked_after_targeted_crop_agrees() -> None:
-    invalid = "27AAPFU0939F1Z0"
+    invalid = "27ZZZFZ0011Z1Z0"
     document = _document({"vendor_gstin": invalid})
     accepted = AcceptedField("supplier_gstin", "gstin", invalid, invalid, 1, Box(*BOX))
     check = VisionCheck("invoice", (accepted,), (), (), (), {})

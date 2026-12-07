@@ -25,7 +25,7 @@ def _invoice_xml(doc_no: str, vendor: str = "Acer India Pvt Ltd") -> str:
       <VOUCHERNUMBER>{doc_no}</VOUCHERNUMBER>
       <DATE>20260401</DATE>
       <PARTYLEDGERNAME>{vendor}</PARTYLEDGERNAME>
-      <PARTYGSTIN>27AAPFU0939F1ZV</PARTYGSTIN>
+      <PARTYGSTIN>27ZZZFZ0011Z1ZS</PARTYGSTIN>
       <TAXABLETOTAL>100.00</TAXABLETOTAL>
       <CGST>9.00</CGST><SGST>9.00</SGST>
       <VOUCHERTOTAL>118.00</VOUCHERTOTAL>
@@ -555,7 +555,7 @@ def test_csv_preserves_invalid_field_warnings_and_uses_safe_fallbacks() -> None:
     source = (
         b"PO No,Order Date,Supplier,Vendor GSTIN,Status,Currency,Taxable Total,Grand Total,"
         b"Line No,Description,Qty,Rate,Amount,UOM,Line Type,PO Ref\n"
-        b"PO-1,not-a-date,Vendor,27AAPFU0939F1ZW,unknown,inr,broken,10,0,Widget,1,"
+        b"PO-1,not-a-date,Vendor,27ZZZFZ0011Z1ZW,unknown,inr,broken,10,0,Widget,1,"
         b"bad,10,carton,unknown,PO-2;PO-3\n"
     )
 
@@ -680,15 +680,15 @@ def test_arbitrary_xml_and_csv_bytes_never_escape_parser_boundary(content: bytes
 def test_csv_type_comes_from_the_documents_own_number_not_its_po_reference() -> None:
     grn = (
         b"GRN No,GRN Date,Purchase Order,Vendor GSTIN,Description,Received Qty,Accepted Qty\n"
-        b"GRN-1,04/09/2026,PO-1,27AAACS1234A1Z2,Hex Bolt,10,10\n"
+        b"GRN-1,04/09/2026,PO-1,27ZZZCC0001Y1ZP,Hex Bolt,10,10\n"
     )
     invoice = (
         b"Invoice No,Invoice Date,Purchase Order,Vendor GSTIN,Description,Quantity,Rate,Amount\n"
-        b"INV-1,05/09/2026,PO-1,27AAACS1234A1Z2,Hex Bolt,10,100,1000\n"
+        b"INV-1,05/09/2026,PO-1,27ZZZCC0001Y1ZP,Hex Bolt,10,100,1000\n"
     )
     po = (
         b"PO No,Order Date,Vendor GSTIN,Description,Quantity,Rate,Amount\n"
-        b"PO-1,01/09/2026,27AAACS1234A1Z2,Hex Bolt,10,100,1000\n"
+        b"PO-1,01/09/2026,27ZZZCC0001Y1ZP,Hex Bolt,10,100,1000\n"
     )
 
     for content, expected in ((grn, "grn"), (invoice, "invoice"), (po, "po")):

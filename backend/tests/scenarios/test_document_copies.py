@@ -127,7 +127,7 @@ def test_another_vendor_record_is_not_a_copy() -> None:
 
 def test_another_supplier_gstin_is_not_a_copy_even_with_one_vendor_record() -> None:
     erp = _header(_grn(), vendor_gstin=_GSTIN)
-    other = _header(_scan(erp), vendor_gstin="29AAGCB7383J1Z4")
+    other = _header(_scan(erp), vendor_gstin="29ZZZCZ0010Z1ZV")
     _assert_kept(erp, other)
 
 
@@ -137,7 +137,7 @@ def test_a_missing_vendor_record_and_no_gstin_is_not_a_copy() -> None:
 
 
 def test_an_invalid_gstin_does_not_stand_in_for_the_vendor_record() -> None:
-    erp = _header(_grn(), vendor_gstin="27AAPFU0939F1ZX")
+    erp = _header(_grn(), vendor_gstin="27ZZZFZ0011Z1ZX")
     _assert_kept(erp, _scan(erp), left=None, right=None)
 
 
