@@ -94,11 +94,12 @@ from reconbench_app.extraction.vision import (
     vision_reader,
 )
 from reconbench_app.extraction.vision_pages import vision_pages_isolated
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL
 from reconbench_core.extraction.pages import split_pages
 from reconbench_core.extraction.vision import VISION_HEADER_FIELDS
 from reconbench_core.parsers.types import BuyerEntityHint
 from reconbench_core.schema import DocType, Document
+
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL
 
 READER = "vision_gemini"
 V1_READER_PARAMS: Mapping[str, Any] = {

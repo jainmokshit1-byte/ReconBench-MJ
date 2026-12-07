@@ -17,7 +17,6 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.mapping import (
     MappingConfig,
     MappingDocument,
@@ -28,6 +27,7 @@ from reconbench_core.mapping import resolve_links as _resolve_links
 from reconbench_core.mapping.links import OPENING_SUPPORT
 from reconbench_core.parsers import parse
 from reconbench_core.schema import DocType, Document, LinkState, LinkType
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 
 
 def resolve_links(documents: Any, purchase_orders: Any, config: MappingConfig | None = None) -> Any:

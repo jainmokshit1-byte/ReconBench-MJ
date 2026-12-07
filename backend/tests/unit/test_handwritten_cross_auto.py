@@ -11,7 +11,6 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO, resolve_links
 from reconbench_core.mapping.links import _promote_handwritten_cross
 from reconbench_core.schema import (
@@ -22,6 +21,7 @@ from reconbench_core.schema import (
     LinkState,
     LinkType,
 )
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from tests.unit import test_d4_matching as d4
 
 INVOICE_ID = UUID(int=1)

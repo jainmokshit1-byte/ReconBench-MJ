@@ -14,7 +14,7 @@ from reconbench_core.extraction.handwritten_refs import (
     short_of,
     typed_refs,
 )
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 
 AUG = date(2026, 8, 12)
 

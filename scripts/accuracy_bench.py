@@ -94,7 +94,6 @@ from reconbench_app.vendor_resolution import (  # noqa: E402
 )
 from reconbench_core.align import align_lines  # noqa: E402
 from reconbench_core.extraction.extract import VERIFIED_CONFIDENCE  # noqa: E402
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL  # noqa: E402
 from reconbench_core.extraction.pages import split_pages  # noqa: E402
 from reconbench_core.mapping import (  # noqa: E402
     MappingDocument,
@@ -138,6 +137,7 @@ from reconbench_core.schema import (  # noqa: E402
 from reconbench_core.version import ENGINE_VERSION  # noqa: E402
 
 from scripts import accuracy_consensus, accuracy_vision, accuracy_vision_eval  # noqa: E402
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL  # noqa: E402
 
 TRUTH_FORMAT = "reconbench-accuracy-truth/v2"
 _NAMESPACE = UUID("6f1c2a52-6d0b-5a55-9a43-7a0d3c2f4b10")

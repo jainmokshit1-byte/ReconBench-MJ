@@ -12,7 +12,6 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.mapping import MappingConfig, MappingDocument, resolve_links
 from reconbench_core.mapping.links import (
@@ -22,6 +21,7 @@ from reconbench_core.mapping.links import (
     _typed_refs,
 )
 from reconbench_core.schema import Document, FieldVerification, LinkState, LinkType
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from tests.unit import test_d4_matching as d4
 from tests.unit.test_handwritten_cross_auto import EVIDENCE, _verify
 

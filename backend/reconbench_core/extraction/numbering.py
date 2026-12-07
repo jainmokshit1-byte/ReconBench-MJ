@@ -492,21 +492,7 @@ def scheme_from_config(value: object) -> NumberingScheme:
         return NumberingScheme.none()
 
 
-# The one buyer scheme that was hardcoded before it became configuration: PO/YY-YY/MM-NNN,
-# servicepur/YY-YY/MM-NN[N], GRN/<SITE>/YY-YY/MM-NNN, and the bare forms of a PO number.
-SCHEME_FY_MONTH_SERIAL = NumberingScheme(
-    po=RefForm(template="PO/{fy}/{mm}-{n3}"),
-    service_po=RefForm(
-        template="SERVICEPUR/{fy}/{mm}-{n2-3}", ignore_case=True, left_boundary=False
-    ),
-    grn=RefForm(template="GRN/{site}/{fy}/{mm}-{n3}", ignore_case=True, left_boundary=False),
-    short="{mm}-{n3}",
-    bare_forms=True,
-    po_prefix_misreads=("PO", "P0", "Po", "0"),
-)
-
 __all__ = [
-    "SCHEME_FY_MONTH_SERIAL",
     "CompiledForm",
     "Found",
     "NumberingScheme",

@@ -21,7 +21,6 @@ from reconbench_core.extraction.handwritten_refs import (
     typed_refs,
 )
 from reconbench_core.extraction.numbering import (
-    SCHEME_FY_MONTH_SERIAL,
     NumberingScheme,
     RefForm,
     scheme_from_config,
@@ -36,6 +35,7 @@ from reconbench_core.extraction.vision import (
 from reconbench_core.mapping import MappingConfig
 from reconbench_core.mapping.links import _type_short_refs_by_pool, _typed_ref_names
 from reconbench_core.schema import DocType
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL
 from tests.unit import test_d4_matching as d4
 
 NONE = NumberingScheme.none()

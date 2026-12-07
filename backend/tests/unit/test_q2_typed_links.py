@@ -12,7 +12,6 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from reconbench_core.extraction.numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO
 from reconbench_core.mapping import resolve_links as _resolve_links
 from reconbench_core.parsers import parse
@@ -25,6 +24,7 @@ from reconbench_core.schema import (
     LinkState,
     LinkType,
 )
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from tests.unit import test_d4_matching as d4
 from tests.unit import test_phase4_mapping_links as phase4
 
