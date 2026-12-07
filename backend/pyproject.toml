@@ -46,7 +46,6 @@ dev = [
   "mypy>=1.18",
   "pip-audit>=2.9",
   "pytest>=8.4",
-  "pytest-cov>=7.0",
   "pyyaml>=6.0",
   "reportlab>=4.4",
   "ruff>=0.16",
@@ -82,10 +81,6 @@ plugins = ["pydantic.mypy"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 pythonpath = [".."]
-
-[tool.coverage.run]
-branch = true
-source = ["reconbench_core", "reconbench_app"]
 
 [tool.importlinter]
 root_packages = ["reconbench_core", "reconbench_app"]
