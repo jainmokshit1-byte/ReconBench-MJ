@@ -18,7 +18,6 @@ import type { DocumentDetails, IngestionFile } from "../api/ingestion";
 import { suggestionKey } from "../api/ai";
 import type { AiFieldSuggestion, AiSuggestionRef } from "../api/ai";
 import { useAuth } from "../auth/useAuth";
-import { buildAccuracyCorrectionExport } from "../utils/accuracyCorrectionExport";
 import { AiSuggestionsPanel } from "./AiSuggestionsPanel";
 import { AiValuesVerify } from "./AiValuesVerify";
 import { ReadingChip, ReadingStatus } from "./ReadingStatus";
@@ -785,10 +784,6 @@ export function IngestionPreview({
   const rawPageCount = Math.max(1, Math.ceil(lines.length / pageSize));
   // A document whose AI reading is pending or failed is not finished either.
   const pendingDocuments = data.documents.filter((details) => needsVerification(details) || isReadingPending(details));
-  const correctionExport = useMemo(
-    () => buildAccuracyCorrectionExport(data.documents, file.display_name),
-    [data.documents, file.display_name],
-  );
 
   useEffect(() => {
     if (!focusDocumentId || loading) return;
@@ -869,23 +864,12 @@ export function IngestionPreview({
     setSourceFocus(focus);
   };
 
-  const downloadCorrectionExport = () => {
-    if (!correctionExport.documents.length) return;
-    const blob = new Blob([`${JSON.stringify(correctionExport, null, 2)}\n`], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = window.document.createElement("a");
-    anchor.href = url;
-    anchor.download = `accuracy-corrections-${file.id}.json`;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  };
 
   const reviewToolbar = (
     <div className="verify-toolbar" aria-label="Verification tools">
       <div><strong>{pendingDocuments.length} document{pendingDocuments.length === 1 ? "" : "s"} need review</strong><span>Use Tab to move through values and actions. Source buttons jump to the cited PDF page.</span></div>
       <div className="verify-toolbar-actions">
         <button className="button button-subtle" type="button" aria-pressed={!reviewOnly} onClick={() => setReviewOnly((current) => !current)}>{reviewOnly ? "Show all fields" : "Show only fields needing review"}</button>
-        <button className="button button-subtle" type="button" disabled={!correctionExport.documents.length} onClick={downloadCorrectionExport}>Download truth correction patch ({correctionExport.documents.length})</button>
       </div>
     </div>
   );
