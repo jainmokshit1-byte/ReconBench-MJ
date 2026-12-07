@@ -948,7 +948,7 @@ def _column_text(words: Sequence[Word], height: int) -> str:
             break
         taken.append(word)
     tokens = [word.text for word in taken]
-    # Specks and stray letters at either end ("Phoenyx Commtech Pvt Ltd F").
+    # Specks and stray letters at either end ("Example Traders Pvt Ltd F").
     while tokens and len(tokens[-1].strip(" :.-|,")) <= 1:
         tokens.pop()
     while tokens and len(tokens[0].strip(" :.-|,")) <= 1:
