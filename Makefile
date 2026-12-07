@@ -99,9 +99,6 @@ vision-probe:
 
 spikes:
 	uv run --project backend python -m scripts.spikes.sp1_procrastinate
-	uv run --project backend python -m scripts.spikes.sp2_assignment
-	uv run --project backend python scripts/spikes/sp3_pdf_baseline.py
-	uv run --project backend python scripts/spikes/sp4_profiles.py
 
 openapi:
 	uv run --project backend python scripts/export_reconciliation_schemas.py
