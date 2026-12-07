@@ -21,7 +21,6 @@ from reconbench_app.ai import vision
 from reconbench_app.ai.consensus import ConsensusService, enqueue_consensus_run
 from reconbench_app.db.metadata import metadata
 from scripts import remerge_stored_ai as script
-from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
 from sqlalchemy.engine import Connection, Engine
 from tests.integration.test_ai_vision import (
     CSRF,
@@ -48,6 +47,7 @@ from tests.integration.test_pd2f_waiting_for_reading import (
     _runner,
 )
 from tests.support.scan_images import scanned_invoice_pdf, tesseract_with_english
+from tests.support.vision_fixtures import recorded_response, synthetic_invoice_pdf
 
 __all__ = ["engine", "forget_ai_values", "keys", "make_world"]
 

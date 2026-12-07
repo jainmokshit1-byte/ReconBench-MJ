@@ -60,8 +60,8 @@ from reconbench_app.db.metadata import metadata
 from reconbench_app.db.seed_data import DEFAULT_CONFIG, REASON_CODES
 from reconbench_app.export_service import ExportService
 from reconbench_app.storage import LocalObjectStore
-from scripts.vision_fixtures import recorded_response
 from sqlalchemy.engine import Connection, Engine, make_url
+from tests.support.vision_fixtures import recorded_response
 
 SENTINEL_GEMINI_KEY = "AIzaSyD-SENTINEL-gemini-key-00000000"
 SENTINEL_VLLM_KEY = "local-SENTINEL-vllm-key-9999999999"

@@ -62,8 +62,7 @@ from reconbench_app.ai.vision import (  # noqa: E402
 )
 from reconbench_app.extraction.vision_pages import render_vision_pages  # noqa: E402
 from reconbench_core.extraction.vision import FIELD_KINDS, normalize_field  # noqa: E402
-
-from scripts.vision_fixtures import (  # noqa: E402
+from tests.support.vision_fixtures import (  # noqa: E402
     known_boxes,
     scan_like_pdf,
     synthetic_invoice_pdf,

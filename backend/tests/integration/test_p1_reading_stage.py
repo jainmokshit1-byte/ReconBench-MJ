@@ -16,7 +16,6 @@ import pytest
 from reconbench_app import reading_state
 from reconbench_app.ai import consensus as consensus_app
 from reconbench_app.ai.consensus import ConsensusService, enqueue_consensus_run
-from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
 from sqlalchemy.engine import Connection, Engine
 from tests.integration.test_ai_vision import (
     World,
@@ -29,6 +28,7 @@ from tests.integration.test_ai_vision import (
 from tests.integration.test_pd2c_pd2d_reading import _company_server, _upload
 from tests.integration.test_pd2f_waiting_for_reading import _answer, _failed_scan, _runner
 from tests.support.scan_images import scanned_invoice_pdf
+from tests.support.vision_fixtures import recorded_response, synthetic_invoice_pdf
 
 __all__ = ["engine", "forget_ai_values", "keys", "make_world"]
 

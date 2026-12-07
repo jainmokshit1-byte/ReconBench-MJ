@@ -68,7 +68,8 @@ from reconbench_app.ingestion import IngestionService
 from reconbench_app.settings import Settings
 from reconbench_app.storage import LocalObjectStore
 from reportlab.pdfgen import canvas
-from scripts.vision_fixtures import (
+from sqlalchemy.engine import Connection, Engine, make_url
+from tests.support.vision_fixtures import (
     HANDWRITTEN_PO,
     INVOICE_NO,
     SUPPLIER_GSTIN,
@@ -76,7 +77,6 @@ from scripts.vision_fixtures import (
     recorded_response,
     synthetic_invoice_pdf,
 )
-from sqlalchemy.engine import Connection, Engine, make_url
 
 SENTINEL_KEY = "AIzaSyD-synthetic-vision-key-000000000000"
 MODEL = "gemini-3.8-flash"

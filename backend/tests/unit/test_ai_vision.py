@@ -1,6 +1,6 @@
 """Vision reader (h6_vision, AC-5) without a database or provider.
 
-Synthetic documents only (``scripts/vision_fixtures.py``); provider traffic goes
+Synthetic documents only (``tests/support/vision_fixtures.py``); provider traffic goes
 through ``httpx.MockTransport``.
 """
 
@@ -50,7 +50,7 @@ from reconbench_app.extraction.vision import UnknownVisionReader, vision_reader
 from reconbench_app.extraction.vision_pages import render_vision_pages, vision_pages_isolated
 from reconbench_core.extraction.vision import SentPage
 from reconbench_core.parsers.types import BuyerEntityHint
-from scripts.vision_fixtures import (
+from tests.support.vision_fixtures import (
     BUYER_GSTIN,
     EMAIL,
     GRAND,

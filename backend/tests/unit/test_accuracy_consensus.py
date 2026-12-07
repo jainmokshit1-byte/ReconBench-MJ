@@ -12,7 +12,7 @@ from reconbench_core.extraction.vision import AcceptedField, Box, VisionCheck
 from reconbench_core.schema import DocType, Document
 from scripts import accuracy_bench, accuracy_consensus, accuracy_vision
 from scripts.accuracy_bench import TruthDocument, _normal, _same, extraction_summary, score_document
-from scripts.vision_fixtures import GRAND, INVOICE_NO, SUPPLIER_GSTIN
+from tests.support.vision_fixtures import GRAND, INVOICE_NO, SUPPLIER_GSTIN
 
 
 def _field(value: Any) -> dict[str, Any]:

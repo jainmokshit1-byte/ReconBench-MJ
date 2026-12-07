@@ -22,7 +22,7 @@ from scripts.accuracy_bench import (
     extraction_summary,
     score_document,
 )
-from scripts.vision_fixtures import (
+from tests.support.vision_fixtures import (
     BUYER_GSTIN,
     GRAND,
     INVOICE_NO,

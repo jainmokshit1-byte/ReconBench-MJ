@@ -36,7 +36,6 @@ from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 from reconbench_app.mapping_service import MappingService
 from reconbench_app.settings import Settings
-from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
 from sqlalchemy.engine import Connection, Engine
 from tests.integration.test_ai_vision import (
     APPROVAL,
@@ -55,6 +54,7 @@ from tests.integration.test_pd2c_pd2d_reading import (
     _upload,
 )
 from tests.support.scan_images import scanned_invoice_pdf
+from tests.support.vision_fixtures import recorded_response, synthetic_invoice_pdf
 
 __all__ = ["engine", "forget_ai_values", "keys", "make_world"]
 

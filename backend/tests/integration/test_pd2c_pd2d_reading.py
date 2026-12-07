@@ -30,7 +30,6 @@ from reconbench_app.authorization import ActorContext
 from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 from reportlab.pdfgen import canvas
-from scripts.vision_fixtures import SUPPLIER_GSTIN, SUPPLIER_NAME, synthetic_invoice_pdf
 from sqlalchemy.engine import Engine
 from tests.integration.test_ai_vision import (
     APPROVAL,
@@ -44,6 +43,7 @@ from tests.integration.test_ai_vision import (
     make_world,
 )
 from tests.support.scan_images import scanned_invoice_pdf, tesseract_with_english
+from tests.support.vision_fixtures import SUPPLIER_GSTIN, SUPPLIER_NAME, synthetic_invoice_pdf
 
 # Fixtures shared with the vision mechanics tests (their gate patch is not imported).
 __all__ = ["engine", "keys", "make_world"]
