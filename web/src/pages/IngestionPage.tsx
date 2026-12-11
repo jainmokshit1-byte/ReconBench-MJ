@@ -47,6 +47,7 @@ import { AiSharingBanner } from "../components/AiSharingBanner";
 import { PageHeader } from "../components/PageHeader";
 import { CsvMappingDialog } from "../components/CsvMappingDialog";
 import { IngestionPreview } from "../components/IngestionPreview";
+import { ProvedBadge } from "../components/ProvedBadge";
 import { elapsedText, isAiPending, stageClass, stageLabel, useNow } from "../components/readingStage";
 import { useAuth } from "../auth/useAuth";
 
@@ -271,7 +272,8 @@ function FileRow({
       <td>{formatBytes(file.size_bytes)}</td>
       <td>{file.stage
         ? <span className={stageClass(file.stage)}>{stageLabel(file.stage)}{aiPending && elapsed ? ` · ${elapsed}` : ""}</span>
-        : <span className={statusClass(file.status)}>{statusLabel(file.status)}</span>}</td>
+        : <span className={statusClass(file.status)}>{statusLabel(file.status)}</span>}
+        {file.proved_by_reconciliation ? <> <ProvedBadge /></> : null}</td>
       <td>{file.docs_found}</td>
       <td>
         {warning ? <span className={`warning-chip${mismatch ? " warning-chip-alert" : ""}`} title={file.error_message ?? warning}>{warning.replaceAll("_", " ")}</span> : <span className="table-dash">—</span>}

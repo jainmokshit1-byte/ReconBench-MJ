@@ -20,6 +20,7 @@ import type { AiFieldSuggestion, AiSuggestionRef } from "../api/ai";
 import { useAuth } from "../auth/useAuth";
 import { AiSuggestionsPanel } from "./AiSuggestionsPanel";
 import { AiValuesVerify } from "./AiValuesVerify";
+import { ProvedBadge } from "./ProvedBadge";
 import { ReadingChip, ReadingStatus } from "./ReadingStatus";
 
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
@@ -559,6 +560,7 @@ function DocumentCard({
           <ReadingChip document={document} />
           {/* While an AI reading is pending the rules values are preliminary, never finished. */}
           {readingPending ? <span className="quiet-badge">Preliminary rules reading</span> : needsVerification ? <span className="verification-chip"><AlertTriangle size={13} /> Needs verification</span> : <span className="quiet-badge">Ready</span>}
+          {!readingPending && document["proved_by_reconciliation"] === true ? <ProvedBadge /> : null}
         </div>
       </div>
       {allowedHeaders.length && !readingPending ? <div className="invoice-correction-toolbar"><button className="button button-subtle" type="button" onClick={() => { if (editing) { setDraft(correctionDraft(version)); setLineDraft(lines.map(correctionLine)); setVerified(false); setOverrideReason(""); setApplied({}); } setEditing((current) => !current); setSaveError(null); }}>{editing ? "Cancel editing" : `Edit extracted ${docType.toUpperCase()}`}</button>{(document["vendor_id"] === null || document["vendor_id"] === undefined) ? <Link className="button button-subtle" to={`/mapping?document_id=${encodeURIComponent(String(document["id"] ?? ""))}`}>Assign vendor</Link> : null}{saveNotice ? <span role="status">{saveNotice}</span> : null}</div> : null}

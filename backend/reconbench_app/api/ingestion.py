@@ -349,6 +349,7 @@ def _public_file(row: dict[str, Any]) -> dict[str, Any]:
         "status",
         "stage",
         "stage_since",
+        "proved_by_reconciliation",
         "error_code",
         "error_message",
         "attempt_count",

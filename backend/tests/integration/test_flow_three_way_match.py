@@ -249,3 +249,77 @@ def test_a_persons_accepted_item_match_clears_a_weak_item_match(
 
     matched = _match_and_run(scratch_engine, actor)
     assert matched.status.value == "matched", matched.reason_codes
+
+
+def _labels(ingestion: IngestionService, actor: ActorContext, invoice_id: UUID) -> list[bool]:
+    """The "proved by reconciliation" flag on the file list, document list and document."""
+
+    files = {
+        row["display_name"]: row["proved_by_reconciliation"]
+        for row in ingestion.list_files(actor.workspace_id)
+    }
+    assert not files["po.csv"] and not files["grn.csv"]
+    [listed] = ingestion.list_documents(actor.workspace_id, doc_type="invoice")
+    details = ingestion.get_document(actor.workspace_id, invoice_id)
+    assert details is not None
+    return [
+        files["invoice.csv"],
+        listed["proved_by_reconciliation"],
+        details["document"]["proved_by_reconciliation"],
+    ]
+
+
+def test_a_matched_invoice_still_flagged_for_review_is_labelled_as_proved(
+    scratch_engine: Engine, tmp_path: Path
+) -> None:
+    actor, ingestion, invoice_id, _queue = _upload_set(scratch_engine, tmp_path, "flow-label")
+    document = metadata.tables["document"]
+    current = metadata.tables["case_current"]
+
+    def flag() -> None:
+        with scratch_engine.begin() as connection:
+            connection.execute(
+                sa.update(document)
+                .where(document.c.id == invoice_id)
+                .values(needs_verification=True)
+            )
+
+    def status(value: str) -> None:
+        with scratch_engine.begin() as connection:
+            connection.execute(
+                sa.update(current)
+                .where(current.c.invoice_id == invoice_id)
+                .values(effective_status=value)
+            )
+
+    flag()
+    assert _labels(ingestion, actor, invoice_id) == [False] * 3  # no reconciliation yet
+
+    case = _match_and_run(scratch_engine, actor)
+    assert case.status.value == "matched", case.reason_codes
+    flag()
+    assert _labels(ingestion, actor, invoice_id) == [True] * 3
+
+    for held in ("needs_review", "on_hold", "rejected"):
+        status(held)
+        assert _labels(ingestion, actor, invoice_id) == [False] * 3, held
+    status("matched")
+
+    # The PO changed after the run: the result is stale until the next run.
+    po_id = _document_id(scratch_engine, actor, "po")
+    with scratch_engine.begin() as connection:
+        seq = connection.execute(
+            sa.select(document.c.input_seq).where(document.c.id == po_id)
+        ).scalar_one()
+        connection.execute(
+            sa.update(document).where(document.c.id == po_id).values(input_seq=seq + 1000)
+        )
+    assert _labels(ingestion, actor, invoice_id) == [False] * 3
+    with scratch_engine.begin() as connection:
+        connection.execute(sa.update(document).where(document.c.id == po_id).values(input_seq=seq))
+    assert _labels(ingestion, actor, invoice_id) == [True] * 3
+
+    # The invoice was read or edited again: the case is about the old version.
+    _copy_version(scratch_engine, invoice_id, method="pdf_ocr", ai=False)
+    flag()
+    assert _labels(ingestion, actor, invoice_id) == [False] * 3

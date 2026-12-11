@@ -4174,6 +4174,9 @@ class IngestionService:
                 file_row["stage"], file_row["stage_since"] = shown
             else:
                 file_row["stage"] = file_row["stage_since"] = None
+            file_row["proved_by_reconciliation"] = file_row[
+                "stage"
+            ] is not None and reading_state.file_proved(stages_by_file.get(file_id, ()))
             parser_refresh_required = _parser_refresh_required(file_row)
             file_row["retry_available"] = (
                 row["status"] in {"failed", "partial"}
@@ -4364,6 +4367,7 @@ class IngestionService:
                 **row,
                 "stage": stages[row["id"]].stage if row["id"] in stages else None,
                 "stage_since": stages[row["id"]].since if row["id"] in stages else None,
+                "proved_by_reconciliation": row["id"] in stages and stages[row["id"]].proved,
             }
             for row in rows
         ]
@@ -4452,6 +4456,7 @@ class IngestionService:
                 **{column.name: header[column] for column in document.c},
                 "stage": stage.stage if stage else None,
                 "stage_since": stage.since if stage else None,
+                "proved_by_reconciliation": stage is not None and stage.proved,
             },
             "version": {column.name: header[column] for column in version.c},
             "lines": [dict(row) for row in lines],

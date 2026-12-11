@@ -94,6 +94,27 @@ describe("Invoice preview corrections", () => {
     vi.useRealTimers();
   });
 
+  it("labels a flagged document the reconciliation proved, and keeps the flag", async () => {
+    const proved = { ...originalDetails, document: { ...originalDocument, proved_by_reconciliation: true } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), window.location.origin);
+      if (url.pathname === "/api/v1/documents") return jsonResponse([{ id: "document-1" }]);
+      if (url.pathname === "/api/v1/documents/document-1") return jsonResponse(proved);
+      return new Response("", { status: 200 });
+    }));
+
+    render(
+      <AuthContext.Provider value={session}>
+        <MemoryRouter>
+          <IngestionPreview file={file} batchId="batch-1" onClose={vi.fn()} />
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByText("Proved by reconciliation")).toBeInTheDocument();
+    expect(screen.getAllByText("Needs verification").length).toBeGreaterThan(0);
+  });
+
   it("marks a waiting document preliminary and shows the AI result without reopening (P1)", async () => {
     // Only the refresh timer is faked, so the test does not wait five real seconds.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

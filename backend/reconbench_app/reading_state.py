@@ -400,6 +400,21 @@ class DocumentStage:
     stage: str
     since: datetime | None
     """When a waiting stage began (for elapsed time); ``None`` for a final stage."""
+    proved: bool = False
+    """Flagged for review, yet the current reconciliation case Matched this very version."""
+
+
+# One row per invoice: its current case and whether the inputs changed since that run
+# (migration 0013). A view, so it is not part of ``metadata``.
+_CASE_VIEW: Final = sa.table(
+    "v_case_current",
+    sa.column("workspace_id"),
+    sa.column("invoice_id"),
+    sa.column("case_id"),
+    sa.column("effective_status", sa.Text()),
+    sa.column("is_stale", sa.Boolean()),
+)
+_MATCHED_STATUSES: Final = ("matched", "matched_flags")
 
 
 def document_stages(
@@ -416,6 +431,21 @@ def document_stages(
         return []
     version = metadata.tables["document_version"]
     request = metadata.tables["ai_request"]
+    case = metadata.tables["recon_case"]
+    # A hold, a rejection or an approval replaces the status, a changed input marks the
+    # case stale, and an edit makes a new version: none of those counts as proved.
+    matched = sa.exists(
+        sa.select(sa.literal(1))
+        .select_from(_CASE_VIEW.join(case, case.c.id == _CASE_VIEW.c.case_id))
+        .where(
+            _CASE_VIEW.c.workspace_id == _DOCUMENTS.c.workspace_id,
+            _CASE_VIEW.c.invoice_id == _DOCUMENTS.c.id,
+            _CASE_VIEW.c.effective_status.in_(_MATCHED_STATUSES),
+            _CASE_VIEW.c.is_stale.is_(False),
+            case.c.invoice_version_id == _DOCUMENTS.c.current_version_id,
+        )
+        .correlate(_DOCUMENTS)
+    )
     latest = (
         sa.select(request.c.sent_at, request.c.created_at)
         .where(
@@ -438,6 +468,7 @@ def document_stages(
             _DOCUMENTS.c.updated_at,
             latest.c.sent_at,
             latest.c.created_at.label("requested_at"),
+            matched.label("matched"),
         )
         .select_from(
             _DOCUMENTS.join(
@@ -471,7 +502,8 @@ def document_stages(
             if stage == WAITING_FOR_AI
             else None
         )
-        result.append(DocumentStage(row["id"], row["source_file_id"], stage, since))
+        proved = stage == NEEDS_REVIEW and bool(row["matched"])
+        result.append(DocumentStage(row["id"], row["source_file_id"], stage, since, proved))
     return result
 
 
@@ -485,6 +517,18 @@ def file_stage(stages: Iterable[DocumentStage]) -> tuple[str, datetime | None] |
             known = [value for value in since if value is not None]
             return stage, min(known) if known else None
     return None
+
+
+def file_proved(stages: Iterable[DocumentStage]) -> bool:
+    """The file shows "needs review" and every document behind that is proved."""
+
+    found = list(stages)
+    shown = file_stage(found)
+    return (
+        shown is not None
+        and shown[0] == NEEDS_REVIEW
+        and all(item.proved for item in found if item.stage == NEEDS_REVIEW)
+    )
 
 
 __all__ = [
@@ -506,6 +550,7 @@ __all__ = [
     "WAITING",
     "WAITING_FOR_AI",
     "document_stages",
+    "file_proved",
     "fail_finished_readings",
     "fail_stalled_readings",
     "file_stage",
