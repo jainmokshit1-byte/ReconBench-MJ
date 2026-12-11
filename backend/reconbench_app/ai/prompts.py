@@ -59,8 +59,8 @@ VISION_PROMPT_VARIANTS: Mapping[str, str] = MappingProxyType(
     {
         "gemini": "vision.prompt.v4.gemini",
         "gemini_q2": "vision.prompt.v4.q2.gemini",
-        "qwen": "vision.prompt.v4.qwen",
-        "qwen_q2": "vision.prompt.v4.q2.qwen",
+        "qwen": "vision.prompt.v4.qwen.r2",
+        "qwen_q2": "vision.prompt.v4.q2.qwen.r2",
     }
 )
 
@@ -269,7 +269,8 @@ VISION_SYSTEM = (
     "the document does not show is simply left out."
 )
 
-_SYNTHETIC_SUPPLIER_GSTIN = "29AAACS9999K1Z" + calculate_gstin_checksum("29AAACS9999K1Z")
+# Clearly synthetic (ZZZ PAN, never issued); swapped in after the PAN A/B bench (D-035).
+_SYNTHETIC_SUPPLIER_GSTIN = "29ZZZCZ9999Z1Z" + calculate_gstin_checksum("29ZZZCZ9999Z1Z")
 _NULL_CELLS = (
     "item_code",
     "discount",
