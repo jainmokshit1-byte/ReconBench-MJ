@@ -12,7 +12,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from reconbench_core.mapping import MappingDocument, MappingPO, resolve_links
+from reconbench_core.mapping import MappingConfig, MappingDocument, MappingPO
+from reconbench_core.mapping import resolve_links as _resolve_links
 from reconbench_core.parsers import parse
 from reconbench_core.schema import (
     DocType,
@@ -23,8 +24,16 @@ from reconbench_core.schema import (
     LinkState,
     LinkType,
 )
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from tests.unit import test_d4_matching as d4
 from tests.unit import test_phase4_mapping_links as phase4
+
+
+def resolve_links(documents: Any, purchase_orders: Any, config: MappingConfig | None = None) -> Any:
+    """``resolve_links`` for the buyer scheme these fixtures are written in."""
+
+    return _resolve_links(documents, purchase_orders, config or MappingConfig(numbering=SCHEME))
+
 
 _VENDOR = UUID(int=100)
 PO_NO = "PO/25-26/01-100"

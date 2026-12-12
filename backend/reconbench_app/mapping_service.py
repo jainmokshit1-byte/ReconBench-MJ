@@ -15,6 +15,7 @@ from uuid import UUID
 
 import sqlalchemy as sa
 from reconbench_core.align import AlignmentConfig, AlignmentWeights
+from reconbench_core.extraction.numbering import scheme_from_config
 from reconbench_core.mapping.links import (
     MANUAL_SELECTION_EVIDENCE,
     OPENING_SUPPORT,
@@ -251,6 +252,7 @@ def mapping_config_from_body(body: object) -> MappingConfig:
         alignment=alignment,
         handwritten_cross_auto=str(policies.get("handwritten_cross_auto", "off")) == "on",
         handwritten_content_auto=str(policies.get("handwritten_content_auto", "off")) == "on",
+        numbering=scheme_from_config(engine.get("numbering")),
     )
 
 

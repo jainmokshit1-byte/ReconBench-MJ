@@ -48,12 +48,12 @@ def test_second_gstin_read_uses_a_character_whitelist(monkeypatch: pytest.Monkey
 
     def tesseract(_path: str, args: list[str], _timeout: int) -> str:
         calls.append(args)
-        return "27AABCS1234Q1Z5"
+        return "27ZZCCC0001W1Z5"
 
     monkeypatch.setattr(local_hybrid, "_tesseract", tesseract)
     image = Image.new("RGB", (100, 80), "white")
     text = local_hybrid.reread_crop(image, (10, 10, 60, 30), mode="line", kind="gstin", round_no=2)
-    assert text == "27AABCS1234Q1Z5"
+    assert text == "27ZZCCC0001W1Z5"
     assert calls[0] == [
         "--psm",
         "7",

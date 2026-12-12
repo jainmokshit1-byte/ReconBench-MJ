@@ -55,12 +55,12 @@ def test_vendor_cascade_uses_exact_gstin_before_name() -> None:
     exact_gstin_vendor = _vendor(
         2,
         "Different Display Name",
-        gstins=("27AAPFU0939F1ZV",),
+        gstins=("27ZZZFZ0011Z1ZS",),
     )
     same_name_vendor = _vendor(1, "Acer India", pan="BBBBB1234X")
 
     result = resolve_vendors(
-        [_document(10, "Acer India", "27AAPFU0939F1ZV")],
+        [_document(10, "Acer India", "27ZZZFZ0011Z1ZS")],
         [same_name_vendor, exact_gstin_vendor],
     )
 
@@ -70,10 +70,10 @@ def test_vendor_cascade_uses_exact_gstin_before_name() -> None:
 
 
 def test_vendor_cascade_resolves_same_pan_before_name() -> None:
-    vendor = _vendor(1, "Acer Legal", pan="AAPFU0939F")
+    vendor = _vendor(1, "Acer Legal", pan="ZZZFZ0011Z")
 
     result = resolve_vendors(
-        [_document(10, "Ledger Name", "27AAPFU0939F1ZV")],
+        [_document(10, "Ledger Name", "27ZZZFZ0011Z1ZS")],
         [vendor],
     )
 
@@ -121,7 +121,7 @@ def test_scn_12_ledger_name_alias_resolves_to_legal_vendor() -> None:
 
 
 def test_fuzzy_auto_resolution_requires_anchored_vendor_and_unique_top_score() -> None:
-    vendor = _vendor(1, "Acer India", pan="AAPFU0939F")
+    vendor = _vendor(1, "Acer India", pan="ZZZFZ0011Z")
 
     result = resolve_vendors([_document(10, "Acerr India")], [vendor])
 
@@ -135,7 +135,7 @@ def test_fuzzy_auto_resolution_requires_anchored_vendor_and_unique_top_score() -
 
 
 def test_midrange_fuzzy_match_becomes_suggestion_not_assignment() -> None:
-    vendor = _vendor(1, "Acer India", pan="AAPFU0939F")
+    vendor = _vendor(1, "Acer India", pan="ZZZFZ0011Z")
 
     result = resolve_vendors([_document(10, "Acer Ind")], [vendor])
 
@@ -151,7 +151,7 @@ def test_different_pan_never_auto_merges_even_at_high_similarity() -> None:
     vendor = _vendor(1, "Acer India", pan="BBBBB1234X")
 
     result = resolve_vendors(
-        [_document(10, "Acerr India", "27AAPFU0939F1ZV")],
+        [_document(10, "Acerr India", "27ZZZFZ0011Z1ZS")],
         [vendor],
     )
 
@@ -166,7 +166,7 @@ def test_name_exact_does_not_bypass_different_pan_guard() -> None:
     vendor = _vendor(1, "Acer India", pan="BBBBB1234X")
 
     result = resolve_vendors(
-        [_document(10, "Acer India", "27AAPFU0939F1ZV")],
+        [_document(10, "Acer India", "27ZZZFZ0011Z1ZS")],
         [vendor],
     )
 
@@ -180,7 +180,7 @@ def test_different_pan_never_auto_merges_for_exact_or_fuzzy_names(name: str) -> 
     vendor = _vendor(1, "Acer India", pan="BBBBB1234X")
 
     result = resolve_vendors(
-        [_document(10, name, "27AAPFU0939F1ZV")],
+        [_document(10, name, "27ZZZFZ0011Z1ZS")],
         [vendor],
     )
 
@@ -190,7 +190,7 @@ def test_different_pan_never_auto_merges_for_exact_or_fuzzy_names(name: str) -> 
 
 
 def test_adding_unrelated_vendor_documents_does_not_change_existing_resolution() -> None:
-    acer = _vendor(1, "Acer India", pan="AAPFU0939F")
+    acer = _vendor(1, "Acer India", pan="ZZZFZ0011Z")
     other = _vendor(2, "Boeing India", pan="BBBBB1234X")
     target = _document(10, "Acerr India", natural_key="target")
     other_before = _document(20, "Boeing India", natural_key="other")
@@ -210,7 +210,7 @@ def test_adding_unrelated_vendor_documents_does_not_change_existing_resolution()
 
 def test_fuzzy_tie_is_a_suggestion_and_batch_order_is_stable() -> None:
     vendors = [
-        _vendor(1, "Acer India", pan="AAPFU0939F"),
+        _vendor(1, "Acer India", pan="ZZZFZ0011Z"),
         _vendor(2, "Acer India", pan="BBBBB1234X"),
     ]
     documents = [

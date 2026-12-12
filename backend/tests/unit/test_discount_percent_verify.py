@@ -72,7 +72,7 @@ def _ocr_invoice():  # type: ignore[no-untyped-def]
             row(100, (1000, "TAX INVOICE")),
             row(200, (1500, "Invoice No."), (1900, "Dated")),
             row(250, (1500, "SYN-INV-0042"), (1900, "05/08/2026")),
-            row(400, (100, f"GSTIN: {gstin('29AABCU9603R1Z')}")),
+            row(400, (100, f"GSTIN: {gstin('29ZZZCZ0008Z1Z')}")),
             row(
                 900,
                 (100, "Sl"),

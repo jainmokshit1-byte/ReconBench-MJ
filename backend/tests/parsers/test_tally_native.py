@@ -81,7 +81,7 @@ def _voucher(
         f'<VOUCHER VCHTYPE="{kind}" ACTION="Create">'
         f"<DATE>20260805</DATE><VOUCHERTYPENAME>{kind}</VOUCHERTYPENAME>"
         f"<VOUCHERNUMBER>{number}</VOUCHERNUMBER><PARTYLEDGERNAME>Vendor One</PARTYLEDGERNAME>"
-        f"<PARTYGSTIN>27AAPFU0939F1ZV</PARTYGSTIN><REFERENCE>{reference}</REFERENCE>"
+        f"<PARTYGSTIN>27ZZZFZ0011Z1ZS</PARTYGSTIN><REFERENCE>{reference}</REFERENCE>"
         f"<VCHGSTCLASS>{MARK} Not Applicable</VCHGSTCLASS>{extra}"
         + "".join(lines)
         + "".join(ledgers)

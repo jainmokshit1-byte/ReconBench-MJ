@@ -389,7 +389,7 @@ def test_a_valid_gstin_of_another_vendor_is_not_proved() -> None:
 
 
 def test_an_invalid_gstin_checksum_is_not_proved() -> None:
-    invoice = _invoice(lambda d: _header(d, vendor_gstin="27AAPFU0939F1ZW"))
+    invoice = _invoice(lambda d: _header(d, vendor_gstin="27ZZZFZ0011Z1ZW"))
     result = _run(invoice)
     assert "vendor_gstin" not in _proved(result)
     assert result.status not in _MATCHED
@@ -411,8 +411,20 @@ def test_a_po_with_an_untrusted_proof_field_blocks_every_proof() -> None:
     assert result.status not in _MATCHED
 
 
-def test_a_po_line_without_a_unit_of_measure_blocks_every_proof() -> None:
-    result = _run(_invoice(), po=_po())
+def test_a_po_line_without_a_unit_of_measure_does_not_block_the_proof() -> None:
+    # D-025: a unit the PO never had is nothing to trust; quantity and rate still are.
+    with_unit = _run(_invoice(), po=_po_doc())
+    without_unit = _run(_invoice(), po=_po())
+    assert _proved(without_unit) == _proved(with_unit)
+    assert _proved(without_unit) >= _EVERYTHING
+    assert without_unit.status == with_unit.status
+
+
+def test_a_po_unit_only_the_ai_read_blocks_every_proof() -> None:
+    po = _po_doc()
+    line = po.lines[0]
+    po = po.model_copy(update={"lines": (line.model_copy(update={"uom": _read_by_ai(line.uom)}),)})
+    result = _run(_invoice(), po=po)
     assert _proved(result) == set()
     assert result.status not in _MATCHED
 

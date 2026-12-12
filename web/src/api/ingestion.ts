@@ -25,6 +25,8 @@ export interface IngestionFile {
   /** Where the reading of this file's documents stands (server-derived); absent while the file itself is processing. */
   stage?: string | null;
   stage_since?: string | null;
+  /** Flagged for review, yet the current reconciliation result Matched it (server-derived). */
+  proved_by_reconciliation?: boolean;
   error_code: string | null;
   error_message: string | null;
   attempt_count: number;
@@ -92,6 +94,7 @@ function parseFile(value: unknown): IngestionFile | null {
     status: typeof value["status"] === "string" ? value["status"] : "unknown",
     stage: stringOrNull(value["stage"]),
     stage_since: stringOrNull(value["stage_since"]),
+    proved_by_reconciliation: value["proved_by_reconciliation"] === true,
     error_code: stringOrNull(value["error_code"]),
     error_message: stringOrNull(value["error_message"]),
     attempt_count: numberOrZero(value["attempt_count"]),

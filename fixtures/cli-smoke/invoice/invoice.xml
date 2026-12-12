@@ -1,6 +1,6 @@
 <Invoice>
   <InvoiceNo>INV-SYN-1</InvoiceNo><InvoiceDate>2026-04-03</InvoiceDate>
-  <Supplier>Example Components</Supplier><SupplierGSTIN>27AAPFU0939F1ZV</SupplierGSTIN>
+  <Supplier>Example Components</Supplier><SupplierGSTIN>27ZZZFZ0011Z1ZS</SupplierGSTIN>
   <POReference>PO-SYN-1</POReference>
   <TaxableValue>1000</TaxableValue><CGST>90</CGST><SGST>90</SGST>
   <InvoiceTotal>1180</InvoiceTotal>

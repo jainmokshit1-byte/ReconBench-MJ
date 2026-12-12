@@ -187,18 +187,12 @@ def test_prompt_versions_are_per_reader_and_per_variant() -> None:
     assert VISION_PROMPT_VARIANTS == {
         "gemini": "vision.prompt.v4.gemini",
         "gemini_q2": "vision.prompt.v4.q2.gemini",
-        "qwen": "vision.prompt.v4.qwen",
-        "qwen_q2": "vision.prompt.v4.q2.qwen",
-        "qwen_v5": "vision.prompt.v5.qwen",
-        "qwen_v6": "vision.prompt.v6.qwen",
-        "qwen_v7": "vision.prompt.v7.qwen",
-        "qwen_v8": "vision.prompt.v8.qwen",
-        "qwen_v9": "vision.prompt.v9.qwen",
-        "qwen_v4c": "vision.prompt.v4c.qwen",
+        "qwen": "vision.prompt.v4.qwen.r2",
+        "qwen_q2": "vision.prompt.v4.q2.qwen.r2",
     }
     assert VISION_PROMPT_VERSIONS == {
         "vision_gemini": "vision.prompt.v4.gemini",
-        "vision_openai_compat": "vision.prompt.v4.qwen",  # back on v4 (D77)
+        "vision_openai_compat": "vision.prompt.v4.qwen.r2",  # v4 text, synthetic example (D-035)
     }
     assert prompt_version("h1_extract") == PROMPT_VERSIONS["h1_extract"]
 

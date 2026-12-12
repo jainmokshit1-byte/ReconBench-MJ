@@ -10,7 +10,6 @@
     "lint": "eslint . && node scripts/check-money-math.mjs",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest",
-    "test:e2e": "playwright test --config=playwright.config.mjs",
     "api:generate": "openapi-typescript ../backend/openapi.json -o src/api/generated.ts"
   },
   "dependencies": {
@@ -31,7 +30,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.63.0",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",

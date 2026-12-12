@@ -28,7 +28,6 @@ from reconbench_app.ai.runtime_checks import fingerprint_for
 from reconbench_app.ai.shadow_report import main as shadow_report_main
 from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
-from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from test_ai_vision import (
@@ -42,6 +41,7 @@ from test_ai_vision import (
     _upload,
     _vision_requests,
 )
+from tests.support.vision_fixtures import recorded_response, synthetic_invoice_pdf
 
 # The vision tests' module fixtures (disposable database, sealing keys, world builder).
 engine = test_ai_vision.engine

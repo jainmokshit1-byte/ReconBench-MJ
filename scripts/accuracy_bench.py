@@ -137,6 +137,7 @@ from reconbench_core.schema import (  # noqa: E402
 from reconbench_core.version import ENGINE_VERSION  # noqa: E402
 
 from scripts import accuracy_consensus, accuracy_vision, accuracy_vision_eval  # noqa: E402
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL  # noqa: E402
 
 TRUTH_FORMAT = "reconbench-accuracy-truth/v2"
 _NAMESPACE = UUID("6f1c2a52-6d0b-5a55-9a43-7a0d3c2f4b10")
@@ -1699,7 +1700,8 @@ def _print_vision(block: Mapping[str, Any]) -> None:
         print(f"  OCR x vision: {block['agreement']['all']}")
         print(f"  dropped by checks: {block.get('dropped', {})}")
         print(
-            f"  conflicting totals kept (D-019, switch off): {block.get('conflict_totals_kept', {})}"
+            "  conflicting totals kept (D-019, switch off): "
+            f"{block.get('conflict_totals_kept', {})}"
             f"  auto-accepted with switch on (wrong must be 0): "
             f"{block.get('arithmetic_proof_totals', {})}"
         )
@@ -1778,6 +1780,8 @@ def config_body(truth: Truth, buyer_entities: str) -> dict[str, Any]:
     """The seed config with own GSTINs from the truth file, the seed as is, or none."""
 
     body: dict[str, Any] = json.loads(json.dumps(DEFAULT_CONFIG))
+    # The truth set is the one buyer's invoices: measure with that buyer's numbering scheme.
+    body["engine"]["numbering"] = SCHEME_FY_MONTH_SERIAL.model_dump(mode="json")
     if buyer_entities == "truth":
         body["engine"]["buyer_entities"] = [dict(item) for item in truth.buyer_entities]
     elif buyer_entities == "none":

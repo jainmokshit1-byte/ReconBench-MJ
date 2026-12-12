@@ -18,7 +18,6 @@ import sqlalchemy as sa
 from reconbench_app import ingestion as ingestion_module
 from reconbench_app.db.metadata import metadata
 from reportlab.pdfgen import canvas
-from scripts.vision_fixtures import SUPPLIER_GSTIN, SUPPLIER_NAME, synthetic_invoice_pdf
 from sqlalchemy.engine import Engine
 from tests.integration.test_ai_vision import (
     CSRF,
@@ -36,6 +35,7 @@ from tests.integration.test_pd2c_pd2d_reading import (
 )
 from tests.integration.test_pd2f_waiting_for_reading import _audit, _etag, _reading
 from tests.support.scan_images import scanned_invoice_pdf, tesseract_with_english
+from tests.support.vision_fixtures import SUPPLIER_GSTIN, SUPPLIER_NAME, synthetic_invoice_pdf
 
 __all__ = ["engine", "keys", "make_world"]
 

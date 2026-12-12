@@ -49,7 +49,7 @@ from reconbench_core.schema import (
     ReasonCode,
 )
 
-CONSENSUS_VERSION = "consensus.v4"
+CONSENSUS_VERSION = "consensus.v9"
 REOPEN_CONFIDENCE = Decimal("0.65")
 
 

@@ -18,9 +18,9 @@ import type { DocumentDetails, IngestionFile } from "../api/ingestion";
 import { suggestionKey } from "../api/ai";
 import type { AiFieldSuggestion, AiSuggestionRef } from "../api/ai";
 import { useAuth } from "../auth/useAuth";
-import { buildAccuracyCorrectionExport } from "../utils/accuracyCorrectionExport";
 import { AiSuggestionsPanel } from "./AiSuggestionsPanel";
 import { AiValuesVerify } from "./AiValuesVerify";
+import { ProvedBadge } from "./ProvedBadge";
 import { ReadingChip, ReadingStatus } from "./ReadingStatus";
 
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
@@ -560,6 +560,7 @@ function DocumentCard({
           <ReadingChip document={document} />
           {/* While an AI reading is pending the rules values are preliminary, never finished. */}
           {readingPending ? <span className="quiet-badge">Preliminary rules reading</span> : needsVerification ? <span className="verification-chip"><AlertTriangle size={13} /> Needs verification</span> : <span className="quiet-badge">Ready</span>}
+          {!readingPending && document["proved_by_reconciliation"] === true ? <ProvedBadge /> : null}
         </div>
       </div>
       {allowedHeaders.length && !readingPending ? <div className="invoice-correction-toolbar"><button className="button button-subtle" type="button" onClick={() => { if (editing) { setDraft(correctionDraft(version)); setLineDraft(lines.map(correctionLine)); setVerified(false); setOverrideReason(""); setApplied({}); } setEditing((current) => !current); setSaveError(null); }}>{editing ? "Cancel editing" : `Edit extracted ${docType.toUpperCase()}`}</button>{(document["vendor_id"] === null || document["vendor_id"] === undefined) ? <Link className="button button-subtle" to={`/mapping?document_id=${encodeURIComponent(String(document["id"] ?? ""))}`}>Assign vendor</Link> : null}{saveNotice ? <span role="status">{saveNotice}</span> : null}</div> : null}
@@ -785,10 +786,6 @@ export function IngestionPreview({
   const rawPageCount = Math.max(1, Math.ceil(lines.length / pageSize));
   // A document whose AI reading is pending or failed is not finished either.
   const pendingDocuments = data.documents.filter((details) => needsVerification(details) || isReadingPending(details));
-  const correctionExport = useMemo(
-    () => buildAccuracyCorrectionExport(data.documents, file.display_name),
-    [data.documents, file.display_name],
-  );
 
   useEffect(() => {
     if (!focusDocumentId || loading) return;
@@ -869,23 +866,12 @@ export function IngestionPreview({
     setSourceFocus(focus);
   };
 
-  const downloadCorrectionExport = () => {
-    if (!correctionExport.documents.length) return;
-    const blob = new Blob([`${JSON.stringify(correctionExport, null, 2)}\n`], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = window.document.createElement("a");
-    anchor.href = url;
-    anchor.download = `accuracy-corrections-${file.id}.json`;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  };
 
   const reviewToolbar = (
     <div className="verify-toolbar" aria-label="Verification tools">
       <div><strong>{pendingDocuments.length} document{pendingDocuments.length === 1 ? "" : "s"} need review</strong><span>Use Tab to move through values and actions. Source buttons jump to the cited PDF page.</span></div>
       <div className="verify-toolbar-actions">
         <button className="button button-subtle" type="button" aria-pressed={!reviewOnly} onClick={() => setReviewOnly((current) => !current)}>{reviewOnly ? "Show all fields" : "Show only fields needing review"}</button>
-        <button className="button button-subtle" type="button" disabled={!correctionExport.documents.length} onClick={downloadCorrectionExport}>Download truth correction patch ({correctionExport.documents.length})</button>
       </div>
     </div>
   );

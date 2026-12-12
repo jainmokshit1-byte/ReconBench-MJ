@@ -99,6 +99,8 @@ from reconbench_core.extraction.vision import VISION_HEADER_FIELDS
 from reconbench_core.parsers.types import BuyerEntityHint
 from reconbench_core.schema import DocType, Document
 
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL
+
 READER = "vision_gemini"
 V1_READER_PARAMS: Mapping[str, Any] = {
     "jpeg_quality": 90,
@@ -1211,6 +1213,8 @@ def _checked(
                 ocr=target.document,
                 box_order=box_order,
                 arithmetic_proof=arithmetic_proof,
+                # The truth set is the one buyer's invoices (see accuracy_bench.config_body).
+                numbering=SCHEME_FY_MONTH_SERIAL,
             ),
         )
     except InvalidOutput as error:

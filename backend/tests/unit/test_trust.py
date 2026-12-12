@@ -8,6 +8,9 @@ from typing import Any
 
 import pytest
 from reconbench_core.normalize.trust import (
+    HANDWRITTEN_CONTENT_EVIDENCE,
+    HANDWRITTEN_CROSS_EVIDENCE,
+    handwritten_link_proved,
     has_lookalike,
     lookalike_key,
     untrusted_proof_fields,
@@ -155,10 +158,35 @@ def test_po_status_only_closed_or_cancelled_is_untrusted(status: Any, expected: 
 # ---- PO lines -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["description", "quantity", "rate", "uom"])
+@pytest.mark.parametrize("name", ["description", "quantity", "rate"])
 def test_po_line_missing_value(name: str) -> None:
     doc = _po(lines=(_po_line(**{name: None}),))
     assert _po_bad(doc) == (f"line 1 {name}",)
+
+
+@pytest.mark.parametrize("uom", [None, _fv("")])
+def test_po_line_without_a_unit_is_not_untrusted(uom: Any) -> None:
+    # D-025: a unit the PO never had is nothing to trust; quantity and rate still are.
+    doc = _po(lines=(_po_line(uom=uom),))
+    assert _po_bad(doc) == ()
+
+
+def test_po_line_ai_read_unit_unverified_is_still_untrusted() -> None:
+    doc = _po(lines=(_po_line(uom=_ai("BOX")),))
+    assert _po_bad(doc) == ("line 1 uom",)
+
+
+def test_po_line_without_a_unit_listed_in_review_is_untrusted() -> None:
+    doc = _po(lines=(_po_line(uom=None),), extras={"review_fields": ["line 1"]})
+    assert "line 1 uom" in _po_bad(doc)
+
+
+def test_handwritten_link_proved_reads_both_markers_only() -> None:
+    assert handwritten_link_proved(f"x; {HANDWRITTEN_CONTENT_EVIDENCE}")
+    assert handwritten_link_proved(f"x; {HANDWRITTEN_CROSS_EVIDENCE}")
+    assert not handwritten_link_proved("Handwritten PO reference; verification required")
+    assert not handwritten_link_proved(None)
+    assert not handwritten_link_proved("")
 
 
 def test_po_line_ai_unverified_and_verified() -> None:
@@ -309,3 +337,31 @@ def test_has_lookalike_true(text: str) -> None:
 )
 def test_has_lookalike_false(text: str) -> None:
     assert not has_lookalike(text)
+
+
+# ---- D-026: a PO line ordered by amount alone ---------------------------------------------
+
+
+def _amount_only(**over: Any) -> DocLine:
+    values: dict[str, Any] = {"quantity": None, "rate": None, "uom": None}
+    values["amount"] = _fv(Decimal("500"))
+    return _po_line(**{**values, **over})
+
+
+def test_an_amount_only_po_line_is_judged_by_its_amount_and_description() -> None:
+    assert _po_bad(_po(lines=(_amount_only(),))) == ()
+
+
+def test_an_amount_only_po_line_with_an_unchecked_ai_amount_is_untrusted() -> None:
+    doc = _po(lines=(_amount_only(amount=_ai(Decimal("500"))),))
+    assert _po_bad(doc) == ("line 1 amount",)
+
+
+def test_a_po_line_missing_only_its_quantity_is_still_untrusted() -> None:
+    doc = _po(lines=(_po_line(quantity=None, amount=_fv(Decimal("50"))),))
+    assert _po_bad(doc) == ("line 1 quantity",)
+
+
+def test_a_po_line_without_quantity_rate_or_amount_is_untrusted() -> None:
+    doc = _po(lines=(_po_line(quantity=None, rate=None),))
+    assert _po_bad(doc) == ("line 1 quantity", "line 1 rate")

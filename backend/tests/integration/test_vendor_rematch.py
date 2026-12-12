@@ -223,7 +223,7 @@ def test_vendor_changes_queue_one_rematch_and_the_rematch_is_safe(
         actor,
         UploadZone.PO,
         "bazaar-a.csv",
-        _po("PO-BAZ-A", "Bazaar", "27AAPFU0939F1ZV"),
+        _po("PO-BAZ-A", "Bazaar", "27ZZZFZ0011Z1ZS"),
         120,
     )
     _upload(
@@ -231,7 +231,7 @@ def test_vendor_changes_queue_one_rematch_and_the_rematch_is_safe(
         actor,
         UploadZone.PO,
         "bazaar-b.csv",
-        _po("PO-BAZ-B", "Bazaar", "29AAACB2894G1ZJ"),
+        _po("PO-BAZ-B", "Bazaar", "29ZZZCZ0002Z1ZV"),
         130,
     )
     _upload(ingestion, actor, UploadZone.PO, "bazaar-x.csv", _po("PO-BAZ-X", "Bazaar", ""), 140)

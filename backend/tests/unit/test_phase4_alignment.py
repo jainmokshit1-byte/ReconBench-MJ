@@ -9,7 +9,9 @@ from reconbench_core.align import (
     AlignmentConfig,
     AlignmentResult,
     AlignmentWeights,
+    _line_similarity,
     align_lines,
+    is_serial_like,
     spec_tokens_conflict,
 )
 from reconbench_core.normalize import normalize_item_text
@@ -353,3 +355,90 @@ def test_a_different_dimension_or_capacity_is_still_a_conflict() -> None:
     invoice = _line(1, "RF CARTRIDGE 110x300mtr Carbon", quantity="2", rate="810")
     po = _line(1, "RF CARTRIDGE 85x300 MTR CARBON", quantity="2", rate="810")
     assert align_lines((invoice,), (po,), _config())[0].state is not AlignmentState.ALIGNED
+
+
+_SERIALS = "AB1234CD567890 XY9876ZW543210 QR1357ST246801"
+
+
+def _similarity(invoice: str, po: str, *, invoice_qty: str = "2", po_qty: str = "2") -> Decimal:
+    return _line_similarity(
+        _line(1, invoice, quantity=invoice_qty, rate="45000"),
+        _line(1, po, quantity=po_qty, rate="45000"),
+        _config(),
+    )
+
+
+def test_serial_codes_only_the_po_prints_are_ignored_when_quantity_and_rate_agree() -> None:
+    plain = _similarity("Thermal printer roll", "Thermal printer")
+    with_serials = _similarity("Thermal printer roll", f"Thermal printer {_SERIALS}")
+    invoice = _line(1, "Thermal printer roll", quantity="2", rate="45000")
+    po = _line(1, f"Thermal printer {_SERIALS}", quantity="2", rate="45000")
+
+    assert with_serials == plain
+    assert with_serials >= Decimal("0.80")
+    assert align_lines((invoice,), (po,), _config())[0].state is AlignmentState.ALIGNED
+    # The same holds the other way round (invoice prints the serials).
+    assert _similarity(f"Thermal printer {_SERIALS}", "Thermal printer roll") == plain
+
+
+def test_one_sided_serial_codes_count_when_quantity_or_rate_differ() -> None:
+    po = f"Thermal printer {_SERIALS}"
+
+    assert _similarity("Thermal printer roll", po, po_qty="3") == Decimal("0.6411")
+    other_rate = _line_similarity(
+        _line(1, "Thermal printer roll", quantity="2", rate="45000"),
+        _line(1, po, quantity="2", rate="44000"),
+        _config(),
+    )
+    assert other_rate == Decimal("0.6411")
+
+
+def test_a_model_code_only_the_invoice_prints_counts_when_quantity_differs() -> None:
+    # A marketplace item id is serial-like: only equal quantity and rate may set it aside.
+    invoice = "Business laptop 15 inch MK2LL4AB9X"
+    baseline = _similarity(invoice, "Laptop 15 inch business class", po_qty="3")
+    assert baseline == _line_similarity(
+        _line(1, invoice, quantity="2", rate="45000"),
+        _line(1, "Laptop 15 inch business class", quantity="3", rate="45000"),
+        _config(),
+    )
+    assert baseline < _similarity("Business laptop 15 inch", "Laptop 15 inch business class")
+    assert baseline < _similarity(invoice, "Laptop 15 inch business class")
+
+
+def test_different_serial_codes_on_both_sides_still_count_against_the_match() -> None:
+    different = _similarity("Thermal printer roll AB1234CD567890", "Thermal printer XY9876ZW543210")
+    # Quantity differs, so the rule cannot apply: the same score proves nothing was set aside.
+    unchanged = _similarity(
+        "Thermal printer roll AB1234CD567890", "Thermal printer XY9876ZW543210", po_qty="3"
+    )
+
+    assert different == unchanged
+    assert different < _similarity("Thermal printer roll", "Thermal printer")
+
+
+def test_a_serial_code_is_kept_when_setting_it_aside_would_empty_a_side() -> None:
+    kept = _similarity("AB1234CD567890", "Thermal printer")
+
+    assert kept == _similarity("AB1234CD567890", "Thermal printer", po_qty="3")
+    assert kept < Decimal("0.80")
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("ab1234cd567890", True),
+        ("ab123456", True),
+        ("ab12345", False),  # 7 characters
+        ("refurbished", False),  # letters only
+        ("25476593921", False),  # digits only: the older digit-run rule covers it
+    ],
+)
+def test_serial_like_tokens_are_eight_plus_letters_and_digits(token: str, expected: bool) -> None:
+    assert is_serial_like(token) is expected
+
+
+def test_short_letters_only_and_digits_only_codes_are_not_set_aside() -> None:
+    plain = _similarity("Thermal printer roll", "Thermal printer")
+    for extra in ("AB12345", "Refurbished", "25476593921"):
+        assert _similarity("Thermal printer roll", f"Thermal printer {extra} {extra}") != plain

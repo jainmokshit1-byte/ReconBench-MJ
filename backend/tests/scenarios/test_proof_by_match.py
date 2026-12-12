@@ -34,8 +34,8 @@ from reconbench_core.schema import (
 from tests.unit import test_phase4_reconciliation as recon_case
 
 _MATCHED = {CaseStatus.MATCHED, CaseStatus.MATCHED_FLAGS}
-_GSTIN = "27AAPFU0939F1ZV"
-_OTHER_GSTIN = "29AAGCB7383J1Z4"
+_GSTIN = "27ZZZFZ0011Z1ZS"
+_OTHER_GSTIN = "29ZZZCZ0010Z1ZV"
 _ON = ReconciliationConfig(proof_by_match="on")
 _LIFTED = {
     ReasonCode.AI_VALUE_UNVERIFIED,
@@ -353,7 +353,7 @@ def test_a_payment_value_the_readers_disagree_on_does_not_match(value: str) -> N
 
 
 def test_an_invalid_supplier_gstin_does_not_match() -> None:
-    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin="27AAPFU0939F1ZX"))
+    invoice = _ai_invoice(lambda document: _header(document, vendor_gstin="27ZZZFZ0011Z1ZX"))
     _assert_not_proved(_case(invoice))
 
 
@@ -507,6 +507,36 @@ def test_a_second_reading_never_overrules_a_disagreement() -> None:
     _assert_not_proved(_case(invoice), "rests on one unchecked reading")
 
 
+def _eway(document: Document, field: str, source: str) -> Document:
+    """The e-way bill page printed the chosen reader's number (D-031)."""
+
+    entries = [
+        {**item, "second_reading": "agree", "second_reading_source": source}
+        if item["field"] == field
+        else item
+        for item in document.header.extras[CROSS_CHECK_KEY]
+    ]
+    extras = {**document.header.extras, CROSS_CHECK_KEY: entries}
+    return document.model_copy(
+        update={"header": document.header.model_copy(update={"extras": extras})}
+    )
+
+
+def test_an_invoice_number_the_eway_page_settles_matches() -> None:
+    invoice = _eway(_ai_invoice(header_doc_no="disagree"), "header:doc_no", "eway_page")
+    assert _case(invoice).status is CaseStatus.MATCHED
+
+
+def test_an_invoice_number_disagreement_without_the_eway_page_does_not_match() -> None:
+    invoice = _eway(_ai_invoice(header_doc_no="disagree"), "header:doc_no", "crop")
+    _assert_not_proved(_case(invoice))
+
+
+def test_the_eway_page_settles_no_other_disagreed_value() -> None:
+    invoice = _eway(_ai_invoice(header_grand_total="disagree"), "header:grand_total", "eway_page")
+    _assert_not_proved(_case(invoice))
+
+
 # --- arithmetic settles a number the two readers disagree on --------------------------
 
 
@@ -604,3 +634,163 @@ def test_a_line_with_a_discount_is_not_settled() -> None:
 def test_a_value_outside_every_sum_is_never_settled(anchor: str) -> None:
     result = _case(_disagreed(_ai_invoice(), **{anchor: "70"}))
     _assert_not_proved(result, "rests on one unchecked reading")
+
+
+# ---- D-026: a line billed by amount alone against a PO line ordered by amount alone ----------
+
+
+def _lump(document: Document) -> Document:
+    return _line(document, quantity=None, rate=None)
+
+
+def _lump_po(amount: str = "480000") -> Document:
+    return _po(lambda document: _line(_lump(document), amount=Decimal(amount)))
+
+
+def test_an_amount_only_line_equal_to_its_amount_only_po_line_is_proved() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po())
+
+    assert result.status is CaseStatus.MATCHED, _gaps(result)
+    assert _proved(result)
+
+
+def test_an_amount_only_line_against_an_itemised_po_line_is_not_proved() -> None:
+    _assert_not_proved(_case(_ai_invoice(_lump)), "has no quantity, amount or PO rate")
+
+
+def test_amounts_more_than_a_rupee_apart_are_not_proved() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po("479990"))
+
+    _assert_not_proved(result, "has no quantity, amount or PO rate")
+
+
+def test_two_invoices_billing_one_amount_only_po_line_are_not_proved() -> None:
+    other = recon_case._document(recon_case._invoice_xml("INV-2202", 10), DocType.INVOICE)
+    result = _case(_ai_invoice(_lump), po=_lump_po(), extra_invoices=(_lump(other),))
+
+    _assert_not_proved(result, "has no quantity, amount or PO rate")
+
+
+def test_an_amount_only_line_stays_with_a_person_when_the_rule_is_off() -> None:
+    result = _case(_ai_invoice(_lump), po=_lump_po(), config=ReconciliationConfig())
+
+    _assert_not_proved(result)
+
+
+# --- D-029 B: a zero-value line needs no PO line ---------------------------------------
+
+
+def _with_second_line(**values: str | None) -> Change:
+    """Add a line 2 to the invoice: only the given values are printed on it."""
+
+    def change(document: Document) -> Document:
+        [first] = document.lines
+        template = first.amount
+        assert template is not None
+        fields = (
+            "quantity",
+            "rate",
+            "discount",
+            "amount",
+            "tax_rate",
+            "cgst_amount",
+            "sgst_amount",
+            "igst_amount",
+        )
+        update: dict[str, Any] = {
+            name: None if values.get(name) is None else _field(Decimal(str(values[name])), template)
+            for name in fields
+        }
+        second = first.model_copy(
+            update={
+                "line_no": 2,
+                "description": _field("Shipping charges", first.description),  # type: ignore[arg-type]
+                **update,
+            }
+        )
+        return document.model_copy(update={"lines": (first, second)})
+
+    return change
+
+
+_SHIPPING_FREE = {"quantity": "1", "rate": "100", "discount": "-100", "amount": "0"}
+
+
+def _line_two_gap(result: CaseResult) -> bool:
+    return any("line 2 has no PO line" in item for item in _gaps(result))
+
+
+def test_a_fully_discounted_shipping_line_needs_no_po_line() -> None:
+    result = _case(_ai_invoice(_with_second_line(**_SHIPPING_FREE)))
+
+    assert result.status is CaseStatus.MATCHED, _gaps(result)
+    [proof] = [check for check in result.checks if check.check_id == "s1.proved_by_match"]
+    assert proof.evidence["zero_value_lines"] == [2]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"amount": "0"},
+        {"rate": "100", "discount": "100", "amount": "0"},
+        {"quantity": "2", "rate": "100", "discount": "-200", "amount": "0"},
+        {"rate": "100", "discount": "-100", "amount": "0", "cgst_amount": "0"},
+        {"rate": "100", "discount": "-100.01", "amount": "0.004"},
+    ],
+)
+def test_other_zero_value_shapes_need_no_po_line(line: dict[str, str]) -> None:
+    result = _case(_ai_invoice(_with_second_line(**line)))
+
+    assert result.status is CaseStatus.MATCHED, _gaps(result)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {**_SHIPPING_FREE, "cgst_amount": "9"},
+        {**_SHIPPING_FREE, "igst_amount": "0.01"},
+        {**_SHIPPING_FREE, "amount": "0.01"},
+        {"quantity": "1", "rate": "100", "discount": "-50", "amount": "0"},
+        {"quantity": "1", "rate": "100", "amount": "0"},
+        {"quantity": "3", "amount": "0"},
+        {**_SHIPPING_FREE, "discount": "-99.95"},
+    ],
+)
+def test_a_line_that_is_not_fully_zero_value_still_needs_a_po_line(line: dict[str, str]) -> None:
+    result = _case(_ai_invoice(_with_second_line(**line)))
+
+    _assert_not_proved(result)
+    assert _line_two_gap(result), _gaps(result)
+
+
+def test_a_zero_value_line_with_an_open_check_is_not_exempt() -> None:
+    document = _with_second_line(**_SHIPPING_FREE)(_ai_invoice())
+    [first, second] = document.lines
+    assert recon_engine._is_zero_value_line(second)
+    assert not recon_engine._is_zero_value_line(first)
+
+
+def test_a_single_line_invoice_of_nothing_is_never_exempt() -> None:
+    def nothing(document: Document) -> Document:
+        return _line(
+            document,
+            amount=Decimal("0"),
+            rate=Decimal("100"),
+            discount=Decimal("-100"),
+            quantity=Decimal("1"),
+        )
+
+    document = nothing(_ai_invoice())
+    assert recon_engine._is_zero_value_line(document.lines[0])
+    assert recon_engine._zero_value_lines(document) == frozenset()
+    _assert_not_proved(_case(_ai_invoice(nothing)))
+
+
+def test_an_invoice_of_only_zero_value_lines_is_never_exempt() -> None:
+    document = _with_second_line(**_SHIPPING_FREE)(_ai_invoice())
+    both_zero = document.model_copy(
+        update={"lines": (document.lines[1].model_copy(update={"line_no": 1}), document.lines[1])}
+    )
+
+    assert recon_engine._zero_value_lines(both_zero) == frozenset()
+    assert recon_engine._zero_value_lines(document) == frozenset({2})

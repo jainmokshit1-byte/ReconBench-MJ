@@ -470,7 +470,11 @@ class ConsensusService:
         if document_row["reading_state"] == reading_state.WAITING:
             # The AI leads, OCR is the visible cross-check (PD-2e, policy ``arb.llm``).
             merge = merge_readings(
-                document, validation.check, buyer_entities=buyers, gst_rates=rates
+                document,
+                validation.check,
+                buyer_entities=buyers,
+                gst_rates=rates,
+                numbering=context.numbering,
             )
             if not merge.usable:
                 return self._finish_non_success(

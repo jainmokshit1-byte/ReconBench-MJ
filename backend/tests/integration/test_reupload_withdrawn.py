@@ -448,7 +448,6 @@ def test_integrity_error_during_parse_marks_file_failed_on_attempt_1_without_ret
         s3_region="us-east-1",
         s3_api_access_key="fake-key",  # type: ignore[call-arg]
         s3_api_secret_key="fake-secret",  # type: ignore[call-arg]
-        public_base_url="http://localhost:5173",
     )
     fake_engine = MagicMock(spec=Engine)
     _task_app, queue = register_ingestion_tasks(settings, fake_engine, s3_client=None)

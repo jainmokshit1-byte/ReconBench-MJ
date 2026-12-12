@@ -37,6 +37,11 @@ network connection other than the database and the object store (socket guard) a
 number of ``ai_request`` and ``ai_call_log`` rows of the workspace must be unchanged at the
 end (asserted).
 
+With ``--restore-previous-ai`` (default off) a READY document whose current version is a
+system-made rules version (after a failed "Read again with AI") is accepted: the newest
+earlier AI request of that rules version whose run made a system ``ai_first`` version is
+re-merged from its stored answer, the same way, without the "current must be AI" check.
+
 Dry run by default (everything is done, summarised, then ROLLED BACK); ``--apply`` commits.
 Prints counts, booleans and field names only, never amounts, names, GSTINs or numbers.
 
@@ -46,8 +51,8 @@ Prints counts, booleans and field names only, never amounts, names, GSTINs or nu
         --workspace <id> --document <id> [--document <id>] [--apply]
 
 (``/app/scripts`` does not exist in the image, so the file is copied to /tmp. It must run from
-a file, not from stdin: the page renderer spawns a child process that re-imports the main file.) Needs the api
-container's environment (RB_DATABASE_URL, RB_S3_*).
+a file, not from stdin: the page renderer spawns a child process that re-imports the main file.)
+Needs the api container's environment (RB_DATABASE_URL, RB_S3_*).
 """
 
 from __future__ import annotations
@@ -255,44 +260,70 @@ def _changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
 # ----------------------------------------------------------------------------- guards
 
 
-def _person_edits(
-    connection: Connection, workspace_id: UUID, document_id: UUID, version_id: UUID
-) -> int:
-    """Manual versions of the document plus person-made evidence rows of the current version."""
+_person_edits = (
+    vision.person_edits
+)  # moved into the app so "Read again with AI" shares it
 
-    manual_versions = connection.scalar(
-        sa.select(sa.func.count())
-        .select_from(VERSIONS)
-        .where(
-            VERSIONS.c.workspace_id == workspace_id,
-            VERSIONS.c.document_id == document_id,
-            sa.or_(
-                VERSIONS.c.extraction_method == "manual",
-                VERSIONS.c.reading_method == "manual",
-            ),
+
+def _previous_ai_request(
+    connection: Connection, workspace_id: UUID, document_id: UUID, rules_id: UUID
+) -> tuple[Mapping[str, Any], UUID]:
+    """The newest AI request of the rules version that still has a usable stored answer.
+
+    Used after a failed "Read again with AI" left the rules version current. The request
+    succeeded and applied, has its cached answer key, and its consensus run succeeded on
+    this rules version with a result that is an existing system-made ``ai_first`` version
+    of this document derived from the rules version. Returns the request and that version.
+    """
+
+    requests = (
+        connection.execute(
+            sa.select(REQUESTS)
+            .where(
+                REQUESTS.c.workspace_id == workspace_id,
+                REQUESTS.c.subject_id == rules_id,
+                REQUESTS.c.hook == vision.HOOK,
+                REQUESTS.c.shadow.is_(False),
+                REQUESTS.c.request_state == "succeeded",
+                REQUESTS.c.apply_outcome == "applied",
+                REQUESTS.c.cache_key.is_not(None),
+            )
+            .order_by(REQUESTS.c.created_at.desc())
         )
+        .mappings()
+        .all()
     )
-    line_ids = sa.select(LINES.c.id).where(
-        LINES.c.workspace_id == workspace_id, LINES.c.document_version_id == version_id
-    )
-    marks = connection.scalar(
-        sa.select(sa.func.count())
-        .select_from(EVIDENCE)
-        .where(
-            EVIDENCE.c.workspace_id == workspace_id,
-            sa.or_(
-                EVIDENCE.c.document_version_id == version_id,
-                EVIDENCE.c.doc_line_id.in_(line_ids),
-            ),
-            sa.or_(
-                EVIDENCE.c.verification == "user",
-                EVIDENCE.c.verified_by.is_not(None),
-                EVIDENCE.c.source == "manual",
-                EVIDENCE.c.origin == "manual",
-            ),
+    for request in requests:
+        result_id = connection.scalar(
+            sa.select(RUNS.c.result_version_id).where(
+                RUNS.c.workspace_id == workspace_id,
+                RUNS.c.ai_request_id == request["id"],
+                RUNS.c.status == "succeeded",
+                RUNS.c.document_version_id == rules_id,
+            )
         )
+        if result_id is None:
+            continue
+        previous = (
+            connection.execute(
+                sa.select(VERSIONS).where(
+                    VERSIONS.c.workspace_id == workspace_id,
+                    VERSIONS.c.id == result_id,
+                    VERSIONS.c.document_id == document_id,
+                    VERSIONS.c.extraction_method == "ai_first",
+                    VERSIONS.c.created_by.is_(None),
+                    VERSIONS.c.derived_from_version_id == rules_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if previous is not None:
+            return request, cast(UUID, previous["id"])
+    raise Refused(
+        "no earlier AI request of the rules version with a succeeded run that made "
+        "a system AI version"
     )
-    return int(manual_versions or 0) + int(marks or 0)
 
 
 def _provider_rows(connection: Connection, workspace_id: UUID) -> tuple[int, int]:
@@ -320,8 +351,13 @@ def remerge_document(
     ingestion: Any,
     enqueue_followup: Followup | None,
     ocr_languages: tuple[str, ...] = ("eng",),
+    restore_previous_ai: bool = False,
 ) -> dict[str, Any]:
     """Re-merge one document inside the caller's transaction (no commit, no rollback).
+
+    ``restore_previous_ai``: the document's current version is a rules version (a failed
+    "Read again with AI" fell back to it) and the AI version made from it earlier is
+    rebuilt from its stored answer; see ``_previous_ai_request``.
 
     Raises ``Refused`` before changing anything, or after changing something when the
     consensus run does not succeed (the caller then rolls back). Returns the summary.
@@ -354,54 +390,73 @@ def remerge_document(
         .mappings()
         .one()
     )
-    if current["extraction_method"] != "ai_first" or current["created_by"] is not None:
-        raise Refused("current version is not a system-made AI version")
-    rules_id = cast(UUID | None, current["derived_from_version_id"])
-    rules = (
-        connection.execute(
-            sa.select(VERSIONS).where(
-                VERSIONS.c.workspace_id == workspace_id, VERSIONS.c.id == rules_id
+    if restore_previous_ai:
+        # A parsed rules version carries the uploader as ``created_by``; only the
+        # method tells it from a person's manual version (which person_edits also counts).
+        if current["extraction_method"] not in {"pdf_text", "pdf_ocr"}:
+            raise Refused("current version is not a rules version")
+        rules_id = current_id
+        rules = current
+    else:
+        if (
+            current["extraction_method"] != "ai_first"
+            or current["created_by"] is not None
+        ):
+            raise Refused("current version is not a system-made AI version")
+        rules_id = cast(UUID | None, current["derived_from_version_id"])
+        rules = (
+            connection.execute(
+                sa.select(VERSIONS).where(
+                    VERSIONS.c.workspace_id == workspace_id, VERSIONS.c.id == rules_id
+                )
             )
+            .mappings()
+            .one_or_none()
+            if rules_id is not None
+            else None
         )
-        .mappings()
-        .one_or_none()
-        if rules_id is not None
-        else None
-    )
-    if rules is None:
-        raise Refused("the rules version the AI version derives from is missing")
-    if rules["extraction_method"] in {"ai_first", "manual"}:
-        raise Refused("the version the AI version derives from is not a rules reading")
+        if rules is None:
+            raise Refused("the rules version the AI version derives from is missing")
+        if rules["extraction_method"] in {"ai_first", "manual"}:
+            raise Refused(
+                "the version the AI version derives from is not a rules reading"
+            )
     edits = _person_edits(connection, workspace_id, document_id, current_id)
     if edits:
         raise Refused(f"person edits found ({edits}); no carry-over path for them")
 
-    request = (
-        connection.execute(
-            sa.select(REQUESTS)
-            .where(
-                REQUESTS.c.workspace_id == workspace_id,
-                REQUESTS.c.subject_id == rules_id,
-                REQUESTS.c.hook == vision.HOOK,
-                REQUESTS.c.shadow.is_(False),
-            )
-            .order_by(REQUESTS.c.created_at.desc())
+    if restore_previous_ai:
+        stored, previous_ai_id = _previous_ai_request(
+            connection, workspace_id, document_id, cast(UUID, rules_id)
         )
-        .mappings()
-        .all()
-    )
-    if not request:
-        raise Refused("no AI request for the rules version")
-    usable = [
-        row
-        for row in request
-        if row["request_state"] == "succeeded"
-        and row["apply_outcome"] == "applied"
-        and row["cache_key"] is not None
-    ]
-    if not usable:
-        raise Refused("the AI request did not succeed and apply")
-    stored = usable[0]
+    else:
+        previous_ai_id = current_id
+        request = (
+            connection.execute(
+                sa.select(REQUESTS)
+                .where(
+                    REQUESTS.c.workspace_id == workspace_id,
+                    REQUESTS.c.subject_id == rules_id,
+                    REQUESTS.c.hook == vision.HOOK,
+                    REQUESTS.c.shadow.is_(False),
+                )
+                .order_by(REQUESTS.c.created_at.desc())
+            )
+            .mappings()
+            .all()
+        )
+        if not request:
+            raise Refused("no AI request for the rules version")
+        usable = [
+            row
+            for row in request
+            if row["request_state"] == "succeeded"
+            and row["apply_outcome"] == "applied"
+            and row["cache_key"] is not None
+        ]
+        if not usable:
+            raise Refused("the AI request did not succeed and apply")
+        stored = usable[0]
     answer = connection.scalar(
         sa.select(CACHE.c.response).where(
             CACHE.c.workspace_id == workspace_id,
@@ -426,7 +481,7 @@ def remerge_document(
         run is None
         or run["status"] != "succeeded"
         or run["document_version_id"] != rules_id
-        or run["result_version_id"] != current_id
+        or run["result_version_id"] != previous_ai_id
     ):
         raise Refused(
             "no succeeded consensus run for this request and version to reuse"
@@ -448,7 +503,7 @@ def remerge_document(
         )
 
     # ---- from here on the transaction is changed; the caller rolls back on any failure.
-    before = _snapshot(connection, workspace_id, current_id)
+    before = _snapshot(connection, workspace_id, previous_ai_id)
     provider_rows_before = _provider_rows(connection, workspace_id)
     decision_count = _decision_count(connection, workspace_id, cast(UUID, run["id"]))
     vision.store_pages(connection, workspace_id, cast(UUID, rules_id), rendered)
@@ -511,7 +566,7 @@ def remerge_document(
     )
     new_id_value = cast(UUID, after_document["current_version_id"])
     if (
-        new_id_value in {current_id, rules_id}
+        new_id_value in {current_id, previous_ai_id, rules_id}
         or after_document["reading_state"] != "ready"
     ):
         raise Refused("no new AI version was made")
@@ -539,7 +594,7 @@ def remerge_document(
         "lines_after": after["line_count"],
         **change,
         "_new_version_id": new_id_value,
-        "_old_version_id": current_id,
+        "_old_version_id": previous_ai_id,
         "_rules_version_id": rules_id,
         "_run_id": run["id"],
         "consensus_decisions_kept_from_first_reading": decision_count,
@@ -583,6 +638,7 @@ def remerge(
     enqueue_followup: Followup | None,
     apply: bool,
     ocr_languages: tuple[str, ...] = ("eng",),
+    restore_previous_ai: bool = False,
 ) -> dict[str, Any]:
     """One document in its own transaction: commit on ``apply`` and success, else roll back."""
 
@@ -595,6 +651,7 @@ def remerge(
                 ingestion=ingestion,
                 enqueue_followup=enqueue_followup,
                 ocr_languages=ocr_languages,
+                restore_previous_ai=restore_previous_ai,
             )
         except (Refused, AssertionError) as problem:
             connection.rollback()
@@ -654,6 +711,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--apply", action="store_true", help="commit; without it a dry run"
     )
+    parser.add_argument(
+        "--restore-previous-ai",
+        action="store_true",
+        help="the document fell back to its rules version after a failed re-read with AI: "
+        "rebuild the earlier AI version from its stored answer",
+    )
     arguments = parser.parse_args(argv)
     if getattr(sys.modules["__main__"], "__file__", "") == "<stdin>":
         parser.error(
@@ -708,6 +771,7 @@ def main(argv: list[str] | None = None) -> int:
                 enqueue_followup=followup,
                 apply=arguments.apply,
                 ocr_languages=languages,
+                restore_previous_ai=arguments.restore_previous_ai,
             )
             _print(document_id, summary)
             if summary.get("refused"):

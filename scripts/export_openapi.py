@@ -21,7 +21,6 @@ def main() -> int:
         "RB_S3_BUCKET": "openapi",
         "RB_S3_API_ACCESS_KEY": "openapi",
         "RB_S3_API_SECRET_KEY": "openapi",
-        "RB_PUBLIC_BASE_URL": "http://localhost:5173",
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)

@@ -29,7 +29,7 @@ from scripts.accuracy_bench import (
     _same,
     score_document,
 )
-from scripts.vision_fixtures import (
+from tests.support.vision_fixtures import (
     BUYER_GSTIN,
     GRAND,
     INVOICE_NO,

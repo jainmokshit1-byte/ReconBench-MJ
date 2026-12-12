@@ -25,6 +25,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 
 import sqlalchemy as sa
+from reconbench_core.extraction.numbering import NumberingScheme, scheme_from_config
 from reconbench_core.extraction.vision import (
     Box,
     SentPage,
@@ -264,9 +265,43 @@ def load_subject(
     )
 
 
-def live_request(connection: Connection, workspace_id: UUID, version_id: UUID) -> bool:
-    """Whether a vision request for this version is still running or being merged."""
+def live_request(
+    connection: Connection,
+    workspace_id: UUID,
+    version_id: UUID,
+    *,
+    finished_runs_end: bool = False,
+) -> bool:
+    """Whether a vision request for this version is still running or being merged.
 
+    By default a succeeded and applied request counts as live for good. With
+    ``finished_runs_end`` (a person's "Read again with AI", whose earlier reading of the
+    same version is long done) an applied request stops counting once its consensus run
+    is finished; a request not yet applied, or an applied one whose run is still queued
+    (or missing a result yet), still counts.
+    """
+
+    applied: sa.ColumnElement[bool] = sa.and_(
+        REQUESTS.c.request_state == "succeeded",
+        REQUESTS.c.apply_outcome.in_(("applied", "pending")),
+    )
+    if finished_runs_end:
+        unfinished_run = (
+            sa.select(sa.literal(1))
+            .where(
+                CONSENSUS_RUNS.c.workspace_id == REQUESTS.c.workspace_id,
+                CONSENSUS_RUNS.c.ai_request_id == REQUESTS.c.id,
+                CONSENSUS_RUNS.c.status == "queued",
+            )
+            .exists()
+        )
+        applied = sa.and_(
+            REQUESTS.c.request_state == "succeeded",
+            sa.or_(
+                REQUESTS.c.apply_outcome == "pending",
+                sa.and_(REQUESTS.c.apply_outcome == "applied", unfinished_run),
+            ),
+        )
     return bool(
         connection.scalar(
             sa.select(sa.literal(True))
@@ -278,15 +313,57 @@ def live_request(connection: Connection, workspace_id: UUID, version_id: UUID) -
                 REQUESTS.c.shadow.is_(False),
                 sa.or_(
                     REQUESTS.c.request_state.in_(("queued", "reserved", "sending")),
-                    sa.and_(
-                        REQUESTS.c.request_state == "succeeded",
-                        REQUESTS.c.apply_outcome.in_(("applied", "pending")),
-                    ),
+                    applied,
                 ),
             )
             .limit(1)
         )
     )
+
+
+def person_edits(
+    connection: Connection, workspace_id: UUID, document_id: UUID, version_id: UUID
+) -> int:
+    """Manual versions of the document plus person-made evidence rows of one version.
+
+    A person's correction, verification mark or manual version has no carry-over path into
+    a newly made AI version. System checks (D-016, ``verified_by`` empty) are not counted.
+    """
+
+    evidence = metadata.tables["field_evidence"]
+    manual_versions = connection.scalar(
+        sa.select(sa.func.count())
+        .select_from(VERSIONS)
+        .where(
+            VERSIONS.c.workspace_id == workspace_id,
+            VERSIONS.c.document_id == document_id,
+            sa.or_(
+                VERSIONS.c.extraction_method == "manual",
+                VERSIONS.c.reading_method == "manual",
+            ),
+        )
+    )
+    line_ids = sa.select(LINES.c.id).where(
+        LINES.c.workspace_id == workspace_id, LINES.c.document_version_id == version_id
+    )
+    marks = connection.scalar(
+        sa.select(sa.func.count())
+        .select_from(evidence)
+        .where(
+            evidence.c.workspace_id == workspace_id,
+            sa.or_(
+                evidence.c.document_version_id == version_id,
+                evidence.c.doc_line_id.in_(line_ids),
+            ),
+            sa.or_(
+                evidence.c.verification == "user",
+                evidence.c.verified_by.is_not(None),
+                evidence.c.source == "manual",
+                evidence.c.origin == "manual",
+            ),
+        )
+    )
+    return int(manual_versions or 0) + int(marks or 0)
 
 
 def acknowledge_uncertain(
@@ -719,6 +796,8 @@ class VisionContext:
     """Coordinate order the reader returns; ``xy`` boxes are swapped before any check."""
     arithmetic_proof: bool = False
     """Workspace policy ``vision_arithmetic_proof``; post-processing only, not in any request."""
+    numbering: NumberingScheme = field(default_factory=NumberingScheme.none)
+    """Workspace ``engine.numbering``; post-processing only, not in any request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -797,6 +876,7 @@ def validate_vision(output: VisionOutput, context: VisionContext) -> VisionValid
         DocType(context.doc_type),
         buyer_entities=context.buyer_entities,
         gst_rates=context.gst_rates or None,
+        numbering=context.numbering,
     )
     return VisionValidation(check, document)
 
@@ -824,6 +904,14 @@ def arithmetic_proof_policy(connection: Connection, workspace_id: UUID) -> bool:
     engine = body.get("engine", {}) if isinstance(body, Mapping) else {}
     policies = engine.get("policies", {}) if isinstance(engine, Mapping) else {}
     return isinstance(policies, Mapping) and policies.get("vision_arithmetic_proof", "off") == "on"
+
+
+def numbering_scheme(connection: Connection, workspace_id: UUID) -> NumberingScheme:
+    """Workspace ``engine.numbering``; absent or invalid is no scheme."""
+
+    body = _active_config_body(connection, workspace_id)
+    engine = body.get("engine", {}) if isinstance(body, Mapping) else {}
+    return scheme_from_config(engine.get("numbering") if isinstance(engine, Mapping) else None)
 
 
 def party_hints(
@@ -907,6 +995,7 @@ def context_for(
         as_of=datetime.now(UTC).date(),
         box_order=box_order,
         arithmetic_proof=arithmetic_proof_policy(connection, workspace_id),
+        numbering=numbering_scheme(connection, workspace_id),
     )
 
 
@@ -936,6 +1025,7 @@ __all__ = [
     "load_subject",
     "merge_answers_with_band",
     "merge_page_answers",
+    "numbering_scheme",
     "ocr_document",
     "page_prompts",
     "party_hints",

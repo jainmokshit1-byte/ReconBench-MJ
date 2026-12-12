@@ -36,7 +36,6 @@ from reconbench_app.db.ids import new_id
 from reconbench_app.db.metadata import metadata
 from reconbench_app.mapping_service import MappingService
 from reconbench_app.settings import Settings
-from scripts.vision_fixtures import recorded_response, synthetic_invoice_pdf
 from sqlalchemy.engine import Connection, Engine
 from tests.integration.test_ai_vision import (
     APPROVAL,
@@ -55,6 +54,7 @@ from tests.integration.test_pd2c_pd2d_reading import (
     _upload,
 )
 from tests.support.scan_images import scanned_invoice_pdf
+from tests.support.vision_fixtures import recorded_response, synthetic_invoice_pdf
 
 __all__ = ["engine", "forget_ai_values", "keys", "make_world"]
 
@@ -485,7 +485,6 @@ def api_client(engine: Engine) -> Callable[[World], TestClient]:
             s3_bucket="synthetic-vision",
             s3_api_access_key="synthetic-access",
             s3_api_secret_key="synthetic-secret",
-            public_base_url="https://example.invalid",
             argon2_time_cost=1,
             argon2_memory_cost_kib=8192,
             argon2_parallelism=1,
@@ -525,7 +524,6 @@ def test_create_app_wires_ai_hooks_into_ingestion_service(
         s3_bucket="synthetic-vision",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,

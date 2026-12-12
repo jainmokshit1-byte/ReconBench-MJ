@@ -68,7 +68,8 @@ from reconbench_app.ingestion import IngestionService
 from reconbench_app.settings import Settings
 from reconbench_app.storage import LocalObjectStore
 from reportlab.pdfgen import canvas
-from scripts.vision_fixtures import (
+from sqlalchemy.engine import Connection, Engine, make_url
+from tests.support.vision_fixtures import (
     HANDWRITTEN_PO,
     INVOICE_NO,
     SUPPLIER_GSTIN,
@@ -76,7 +77,6 @@ from scripts.vision_fixtures import (
     recorded_response,
     synthetic_invoice_pdf,
 )
-from sqlalchemy.engine import Connection, Engine, make_url
 
 SENTINEL_KEY = "AIzaSyD-synthetic-vision-key-000000000000"
 MODEL = "gemini-3.8-flash"
@@ -309,7 +309,6 @@ def make_world(
             s3_bucket="synthetic-vision",
             s3_api_access_key="synthetic-access",
             s3_api_secret_key="synthetic-secret",
-            public_base_url="https://example.invalid",
             argon2_time_cost=1,
             argon2_memory_cost_kib=8192,
             argon2_parallelism=1,

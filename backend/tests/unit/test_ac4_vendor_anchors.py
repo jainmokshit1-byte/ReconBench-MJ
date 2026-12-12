@@ -22,10 +22,10 @@ def _gstin(state: str, pan: str, entity: str = "1") -> str:
     return body + calculate_gstin_checksum(body)
 
 
-SUPPLIER = _gstin("27", "AAPFU0939F")
-SUPPLIER_OTHER_STATE = _gstin("29", "AAPFU0939F")
-SECOND_SUPPLIER = _gstin("27", "AABCS1234K")
-BUYER = _gstin("27", "AACCB9999Q")
+SUPPLIER = _gstin("27", "ZZZFZ0011Z")
+SUPPLIER_OTHER_STATE = _gstin("29", "ZZZFZ0011Z")
+SECOND_SUPPLIER = _gstin("27", "ZZCCC0001X")
+BUYER = _gstin("27", "ZZCCZ0003X")
 
 
 def _id(value: int) -> UUID:
@@ -137,14 +137,14 @@ def test_pending_vendor_name_is_upgraded_but_a_manual_name_is_never_replaced() -
         vendor_id=_id(10),
         name="",
         name_status=VendorNameStatus.PENDING,
-        pan="AAPFU0939F",
+        pan="ZZZFZ0011Z",
         gstins=(SUPPLIER,),
     )
     manual = AnchorVendor(
         vendor_id=_id(11),
         name="Seller Chosen Name",
         name_status=VendorNameStatus.MANUAL,
-        pan="AABCS1234K",
+        pan="ZZCCC0001X",
         gstins=(SECOND_SUPPLIER,),
     )
     plan = plan_vendor_anchors(
@@ -178,7 +178,7 @@ def test_equal_status_name_does_not_churn_an_existing_vendor() -> None:
 
 def test_new_gstin_joins_the_single_vendor_with_its_pan() -> None:
     existing = AnchorVendor(
-        vendor_id=_id(10), name="Acme Traders", pan="AAPFU0939F", gstins=(SUPPLIER,)
+        vendor_id=_id(10), name="Acme Traders", pan="ZZZFZ0011Z", gstins=(SUPPLIER,)
     )
     plan = plan_vendor_anchors([_doc(1, SUPPLIER_OTHER_STATE, "Acme Traders")], [existing])
 
@@ -190,8 +190,8 @@ def test_new_gstin_joins_the_single_vendor_with_its_pan() -> None:
 
 def test_pan_held_by_two_vendors_waits_for_a_person() -> None:
     vendors = [
-        AnchorVendor(vendor_id=_id(10), name="Acme One", pan="AAPFU0939F"),
-        AnchorVendor(vendor_id=_id(11), name="Acme Two", pan="AAPFU0939F"),
+        AnchorVendor(vendor_id=_id(10), name="Acme One", pan="ZZZFZ0011Z"),
+        AnchorVendor(vendor_id=_id(11), name="Acme Two", pan="ZZZFZ0011Z"),
     ]
     plan = plan_vendor_anchors([_doc(1, SUPPLIER, "Acme Traders")], vendors)
 

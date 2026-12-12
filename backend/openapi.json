@@ -2333,6 +2333,9 @@
           "ladder_confidence": {
             "$ref": "#/components/schemas/LadderConfidenceBody"
           },
+          "numbering": {
+            "$ref": "#/components/schemas/NumberingScheme"
+          },
           "overrides": {
             "$ref": "#/components/schemas/OverridesBody"
           },
@@ -3850,6 +3853,68 @@
         "title": "MismatchDecision",
         "type": "object"
       },
+      "NumberingScheme": {
+        "additionalProperties": false,
+        "description": "The number forms of one buyer. All empty: no scheme.",
+        "properties": {
+          "bare_forms": {
+            "default": false,
+            "title": "Bare Forms",
+            "type": "boolean"
+          },
+          "grn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "po": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "po_prefix_misreads": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Po Prefix Misreads",
+            "type": "array"
+          },
+          "service_po": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefForm"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "short": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short"
+          }
+        },
+        "title": "NumberingScheme",
+        "type": "object"
+      },
       "OverridesBody": {
         "additionalProperties": false,
         "properties": {
@@ -4497,6 +4562,31 @@
           "rules_hash"
         ],
         "title": "ReconciliationHealthDashboard",
+        "type": "object"
+      },
+      "RefForm": {
+        "additionalProperties": false,
+        "description": "One number form: template plus how it is matched in free text.",
+        "properties": {
+          "ignore_case": {
+            "default": false,
+            "title": "Ignore Case",
+            "type": "boolean"
+          },
+          "left_boundary": {
+            "default": true,
+            "title": "Left Boundary",
+            "type": "boolean"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "title": "RefForm",
         "type": "object"
       },
       "RetentionBody": {

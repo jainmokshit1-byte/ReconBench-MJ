@@ -51,8 +51,8 @@ from reportlab.pdfgen import canvas
 pytestmark = pytest.mark.filterwarnings("error::UserWarning")
 
 D = Decimal
-BUYER = "27AAPFU0939F1ZV"
-SELLER = "27AABCU9603R1ZN"
+BUYER = "27ZZZFZ0011Z1ZS"
+SELLER = "27ZZZCZ0008Z1ZT"
 ENTITIES = (BuyerEntityHint(gstin=BUYER, name="Synthetic Buyer Solutions Limited"),)
 HINTS = ParserHints(doc_type=DocType.INVOICE, buyer_entities=ENTITIES)
 IRN = "a" * 64
@@ -198,7 +198,7 @@ def test_signature_verifies_only_with_the_matching_key(key: rsa.RSAPrivateKey) -
 @pytest.mark.parametrize(
     "text",
     [
-        "232259109474/27AABCU9603R1ZN/8/5/2026",  # e-way bill QR
+        "232259109474/27ZZZCZ0008Z1ZT/8/5/2026",  # e-way bill QR
         "1036847555",
         "https://example.invalid/invoice",
         "eyJhbGciOiJSUzI1NiJ9.not-json.c2ln",
@@ -212,7 +212,7 @@ def test_other_qr_texts_are_ignored(text: str) -> None:
 @pytest.mark.parametrize(
     "changes",
     [
-        {"SellerGstin": "27AABCU9603R1ZX"},  # checksum fails
+        {"SellerGstin": "27ZZZCZ0008Z1ZX"},  # checksum fails
         {"DocDt": "2026-08-15"},
         {"TotInvVal": "n/a"},
         {"DocNo": " "},
@@ -389,7 +389,7 @@ def test_item_count_mismatch_sends_lines_to_review() -> None:
             "EINVOICE_SELLER_IS_BUYER_ENTITY",
             "vendor_gstin",
         ),
-        (_qr(buyer_gstin="29AABCU9603R1ZJ"), "EINVOICE_OTHER_BUYER", "buyer_gstin"),
+        (_qr(buyer_gstin="29ZZZCZ0008Z1ZP"), "EINVOICE_OTHER_BUYER", "buyer_gstin"),
         (_qr(buyer_gstin=None), "EINVOICE_OTHER_BUYER", "buyer_gstin"),
         (_qr(doc_type="CRN"), "EINVOICE_NOT_TAX_INVOICE", "doc_type"),
     ],

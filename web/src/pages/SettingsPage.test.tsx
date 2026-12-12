@@ -102,10 +102,10 @@ describe("SettingsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Add buyer entity" }));
     fireEvent.change(screen.getByLabelText("Buyer entity 1 name"), { target: { value: "Benchmark Mumbai" } });
     const gstin = screen.getByLabelText("Buyer entity 1 GSTIN");
-    fireEvent.change(gstin, { target: { value: "27aapfu0939f1zw" } });
+    fireEvent.change(gstin, { target: { value: "27zzzfz0011z1zw" } });
     expect(screen.getAllByText(/check character does not match/).length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: "Save settings" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.change(gstin, { target: { value: "27AAPFU0939F1ZV" } });
+    fireEvent.change(gstin, { target: { value: "27ZZZFZ0011Z1ZS" } });
     expect(screen.getByText(/Valid GSTIN · state 27/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save settings" }) as HTMLButtonElement).disabled).toBe(false);
   });

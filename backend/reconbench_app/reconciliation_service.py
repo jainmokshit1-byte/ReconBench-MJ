@@ -15,7 +15,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 import sqlalchemy as sa
 from reconbench_core.align import AlignmentConfig, AlignmentWeights
-from reconbench_core.normalize.trust import HANDWRITTEN_CONTENT_EVIDENCE
+from reconbench_core.normalize.trust import handwritten_link_proved
 from reconbench_core.recon.engine import build_run_manifest, evaluate_components
 from reconbench_core.recon.types import (
     OpeningBalance,
@@ -657,7 +657,7 @@ class ReconciliationService:
                         line_no=cast(int | None, row["from_line_no"]),
                         handwritten_content_proved=(
                             LinkState(str(row["state"])) is LinkState.AUTO
-                            and HANDWRITTEN_CONTENT_EVIDENCE in str(row["evidence_snippet"] or "")
+                            and handwritten_link_proved(str(row["evidence_snippet"] or ""))
                         ),
                     )
                     for row in link_rows

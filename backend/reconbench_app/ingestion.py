@@ -3739,9 +3739,6 @@ class IngestionService:
             row["document_version_id"] = version_id
             row.pop("created_at", None)
             connection.execute(sa.insert(text_table).values(**row))
-        gstin = _plain(header_values.get("vendor_gstin"))
-        vendor_name = _plain(header_values.get("vendor_name"))
-        doc_no = _plain(header_values.get("doc_no"))
         connection.execute(
             sa.update(document_table)
             .where(
@@ -3750,12 +3747,14 @@ class IngestionService:
             )
             .values(
                 current_version_id=version_id,
-                vendor_identity=_vendor_identity(gstin, vendor_name),
-                doc_no=doc_no,
-                canonical_doc_no=canonicalize_document_number(doc_no) if doc_no else None,
-                doc_date=_plain(header_values.get("doc_date")),
-                grand_total=_plain(header_values.get("grand_total")),
-                needs_verification=document.needs_verification,
+                **_document_columns_from_header(
+                    gstin=_plain(header_values.get("vendor_gstin")),
+                    vendor_name=_plain(header_values.get("vendor_name")),
+                    doc_no=_plain(header_values.get("doc_no")),
+                    doc_date=_plain(header_values.get("doc_date")),
+                    grand_total=_plain(header_values.get("grand_total")),
+                    needs_verification=document.needs_verification,
+                ),
                 updated_at=sa.func.now(),
                 version=document_table.c.version + 1,
             )
@@ -4175,6 +4174,9 @@ class IngestionService:
                 file_row["stage"], file_row["stage_since"] = shown
             else:
                 file_row["stage"] = file_row["stage_since"] = None
+            file_row["proved_by_reconciliation"] = file_row[
+                "stage"
+            ] is not None and reading_state.file_proved(stages_by_file.get(file_id, ()))
             parser_refresh_required = _parser_refresh_required(file_row)
             file_row["retry_available"] = (
                 row["status"] in {"failed", "partial"}
@@ -4365,6 +4367,7 @@ class IngestionService:
                 **row,
                 "stage": stages[row["id"]].stage if row["id"] in stages else None,
                 "stage_since": stages[row["id"]].since if row["id"] in stages else None,
+                "proved_by_reconciliation": row["id"] in stages and stages[row["id"]].proved,
             }
             for row in rows
         ]
@@ -4453,6 +4456,7 @@ class IngestionService:
                 **{column.name: header[column] for column in document.c},
                 "stage": stage.stage if stage else None,
                 "stage_since": stage.since if stage else None,
+                "proved_by_reconciliation": stage is not None and stage.proved,
             },
             "version": {column.name: header[column] for column in version.c},
             "lines": [dict(row) for row in lines],
@@ -5556,17 +5560,119 @@ class IngestionService:
             )
         return self.get_document(actor.workspace_id, document_id)
 
+    @staticmethod
+    def _reread_ai_base(
+        connection: Connection,
+        workspace_id: UUID,
+        document_id: UUID,
+        current_version_id: UUID,
+    ) -> tuple[RowMapping | None, UUID | None]:
+        """Which version "Read again with AI" reads, as ``(base row, previous AI version)``.
+
+        A rules version reads itself: ``(None, None)``, the path before AI-read documents
+        were allowed. A system-made AI version (``ai_first``/``ai_assisted``, no author)
+        reads the rules version it derives from, and the AI version is the previous one.
+        Every other shape is refused here, before anything is written.
+        """
+
+        version_table = metadata.tables["document_version"]
+        current = (
+            connection.execute(
+                sa.select(
+                    version_table.c.extraction_method,
+                    version_table.c.reading_method,
+                    version_table.c.created_by,
+                    version_table.c.derived_from_version_id,
+                ).where(
+                    version_table.c.workspace_id == workspace_id,
+                    version_table.c.id == current_version_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if current is None:
+            raise IngestionFailure(
+                "REREAD_AI_BASE_UNAVAILABLE", "The document's current reading is missing."
+            )
+        method = current["extraction_method"]
+        if method == ExtractionMethod.MANUAL.value or current["reading_method"] == "manual":
+            raise IngestionFailure(
+                "REREAD_AI_PERSON_EDITS",
+                "A person changed values on this document; reading it again would drop "
+                "those changes.",
+            )
+        if method not in _AI_VERSION_METHODS:
+            return None, None
+        base_id = current["derived_from_version_id"]
+        unavailable = IngestionFailure(
+            "REREAD_AI_BASE_UNAVAILABLE",
+            "The rules reading this AI reading came from is not available, so it can't "
+            "be read again.",
+        )
+        if current["created_by"] is not None or base_id is None:
+            raise unavailable
+        base = (
+            connection.execute(
+                sa.select(version_table).where(
+                    version_table.c.workspace_id == workspace_id,
+                    version_table.c.id == base_id,
+                    version_table.c.document_id == document_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if base is None or base["extraction_method"] not in vision.PDF_METHODS:
+            raise unavailable
+        if vision.person_edits(connection, workspace_id, document_id, current_version_id):
+            raise IngestionFailure(
+                "REREAD_AI_PERSON_EDITS",
+                "A person changed values on this document; reading it again would drop "
+                "those changes.",
+            )
+        return base, current_version_id
+
+    @staticmethod
+    def _point_document_at_version(
+        connection: Connection, workspace_id: UUID, document_id: UUID, version: RowMapping
+    ) -> None:
+        """Make an earlier version current again, with the document columns it sets."""
+
+        document_table = metadata.tables["document"]
+        connection.execute(
+            sa.update(document_table)
+            .where(
+                document_table.c.workspace_id == workspace_id,
+                document_table.c.id == document_id,
+            )
+            .values(
+                current_version_id=version["id"],
+                **_document_columns_from_header(
+                    gstin=version["vendor_gstin"],
+                    vendor_name=version["vendor_name"],
+                    doc_no=version["doc_no"],
+                    doc_date=version["doc_date"],
+                    grand_total=version["grand_total"],
+                    needs_verification=version["needs_verification"],
+                ),
+            )
+        )
+
     @requires("files.upload")
     def reread_with_ai(
         self, actor: ActorContext, document_id: UUID, *, expected_version: int
     ) -> dict[str, Any] | None:
         """A person asks the active provider to read a ``ready`` scanned document (audited).
 
-        For a scan whose AI reading failed or timed out and fell back to rules (D-017).
-        Same eligibility as the first reading and as Retry (switch on AI, provider ready,
-        page limits: ``hooks.vision_targets``); the request is a fresh attempt for the
-        current version, never a cached answer, and the document waits for it. Nothing is
-        sent from here; the page job and the AI worker do that.
+        For a scan whose AI reading failed or timed out and fell back to rules (D-017), and
+        for one already read by AI: the document then goes back to the rules version the AI
+        version derives from, and that version is read again (the AI version stays in the
+        history). Same eligibility as the first reading and as Retry (switch on AI,
+        provider ready, page limits: ``hooks.vision_targets``); the request is a fresh
+        attempt for that version, never a cached answer, and the document waits for it.
+        Everything runs in one transaction, so a refusal leaves the document as it was.
+        Nothing is sent from here; the page job and the AI worker do that.
         """
 
         hooks = self.ai_hooks
@@ -5586,12 +5692,21 @@ class IngestionService:
                     "REREAD_AI_NOT_READY",
                     "This document is still being read. Wait for it, then try again.",
                 )
-            version_id = cast(UUID, current["current_version_id"])
-            if vision.live_request(connection, actor.workspace_id, version_id):
+            current_version_id = cast(UUID, current["current_version_id"])
+            base, previous_ai_id = self._reread_ai_base(
+                connection, actor.workspace_id, document_id, current_version_id
+            )
+            version_id = cast(UUID, base["id"]) if base is not None else current_version_id
+            if vision.live_request(
+                connection, actor.workspace_id, version_id, finished_runs_end=True
+            ):
                 raise IngestionFailure(
                     "REREAD_AI_ALREADY_QUEUED",
                     "An AI reading of this document is already queued or being applied.",
                 )
+            if base is not None:
+                # The eligibility below looks at the document's current version.
+                self._point_document_at_version(connection, actor.workspace_id, document_id, base)
             subject = vision.load_subject(connection, actor.workspace_id, version_id)
             if (
                 subject is None
@@ -5629,6 +5744,10 @@ class IngestionService:
                 connection=connection,
                 requested_by=actor.actor_id,
             )
+            versions = {
+                "previous_ai_version_id": str(previous_ai_id) if previous_ai_id else None,
+                "base_version_id": str(version_id),
+            }
             write_audit_event(
                 connection,
                 actor,
@@ -5637,9 +5756,10 @@ class IngestionService:
                 target_id=document_id,
                 before_state={
                     "reading_state": current["reading_state"],
-                    "document_version_id": str(version_id),
+                    "document_version_id": str(current_version_id),
+                    **versions,
                 },
-                after_state={"reading_state": reading_state.WAITING},
+                after_state={"reading_state": reading_state.WAITING, **versions},
                 reason="Ready document read again with AI by user choice.",
             )
         return self.get_document(actor.workspace_id, document_id)
@@ -7284,6 +7404,27 @@ def _version_header_columns(header_values: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _document_columns_from_header(
+    *,
+    gstin: str | None,
+    vendor_name: str | None,
+    doc_no: str | None,
+    doc_date: Any,
+    grand_total: Any,
+    needs_verification: bool,
+) -> dict[str, Any]:
+    """The denormalised ``document`` columns a current version's header sets (one place)."""
+
+    return {
+        "vendor_identity": _vendor_identity(gstin, vendor_name),
+        "doc_no": doc_no,
+        "canonical_doc_no": canonicalize_document_number(doc_no) if doc_no else None,
+        "doc_date": doc_date,
+        "grand_total": grand_total,
+        "needs_verification": needs_verification,
+    }
+
+
 def _header_values(header: Any) -> dict[str, Any]:
     return {name: getattr(header, name) for name in type(header).model_fields if name != "extras"}
 
@@ -7454,6 +7595,9 @@ def _verified_by_review(
 # Document types whose AI-read values a person verifies (invoice since PD-4d; PO and GRN
 # since the scanned-document switch covers them, 3 Nov 2026).
 _AI_VERIFY_DOC_TYPES = frozenset({DocType.INVOICE.value, DocType.PO.value, DocType.GRN.value})
+
+# Versions the AI made of a scanned document ("Read again with AI" goes back to their base).
+_AI_VERSION_METHODS = frozenset({ExtractionMethod.AI_FIRST.value, "ai_assisted"})
 
 # Rules readings of a PDF: the OCR cross-check a value read by AI is shown beside (PD-4d).
 _CROSS_CHECK_METHODS = frozenset({ExtractionMethod.PDF_TEXT.value, ExtractionMethod.PDF_OCR.value})

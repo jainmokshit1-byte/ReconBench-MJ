@@ -17,14 +17,28 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from reconbench_core.mapping import MappingDocument, MappingPO, rank_po_candidates, resolve_links
+from reconbench_core.mapping import (
+    MappingConfig,
+    MappingDocument,
+    MappingPO,
+    rank_po_candidates,
+)
+from reconbench_core.mapping import resolve_links as _resolve_links
 from reconbench_core.mapping.links import OPENING_SUPPORT
 from reconbench_core.parsers import parse
 from reconbench_core.schema import DocType, Document, LinkState, LinkType
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
+
+
+def resolve_links(documents: Any, purchase_orders: Any, config: MappingConfig | None = None) -> Any:
+    """``resolve_links`` for the buyer scheme these fixtures are written in."""
+
+    return _resolve_links(documents, purchase_orders, config or MappingConfig(numbering=SCHEME))
+
 
 VENDOR = UUID(int=100)
-GSTIN = "27AAPFU0939F1ZV"
-OTHER_GSTIN = "29AAPFU0939F1ZR"
+GSTIN = "27ZZZFZ0011Z1ZS"
+OTHER_GSTIN = "29ZZZFZ0011Z1ZO"
 PO_NO = "PO/26-27/08-081"
 GRN_NO = "GRN/BCSL/25-26/08-072"
 

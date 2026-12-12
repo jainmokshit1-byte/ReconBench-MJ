@@ -126,7 +126,6 @@ def test_configuration_versions_stale_writes_audit_and_reason_catalogue(
         s3_bucket="synthetic-test",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,
@@ -188,7 +187,7 @@ def test_configuration_versions_stale_writes_audit_and_reason_catalogue(
             headers={"If-Match": '"3"', "X-CSRF-Token": "synthetic-csrf"},
         )
         bad_buyer = engine_change.json()["body"]
-        bad_buyer["engine"]["buyer_entities"] = [{"gstin": "27AAPFU0939F1ZW", "name": "Bad"}]
+        bad_buyer["engine"]["buyer_entities"] = [{"gstin": "27ZZZFZ0011Z1ZW", "name": "Bad"}]
         rejected_buyer = client.put(
             "/api/v1/config",
             json=bad_buyer,

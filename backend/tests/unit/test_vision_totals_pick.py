@@ -31,9 +31,9 @@ def _gstin(body: str) -> str:
     return body + calculate_gstin_checksum(body)
 
 
-SUPPLIER = _gstin("27AAPFU0939F1Z")
-BUYER_SAME_STATE = _gstin("27AABCS1234Q1Z")
-BUYER_OTHER_STATE = _gstin("29AABCS1234Q1Z")
+SUPPLIER = _gstin("27ZZZFZ0011Z1Z")
+BUYER_SAME_STATE = _gstin("27ZZCCC0001W1Z")
+BUYER_OTHER_STATE = _gstin("29ZZCCC0001W1Z")
 
 
 def _field(name: str, text: str, page: int = 1) -> VisionField:

@@ -46,7 +46,7 @@ from sqlalchemy.engine import Engine, make_url
 ROOT = Path(__file__).resolve().parents[3]
 _SAFE_DATABASE_NAME = re.compile(r"^reconbench_phase4_gate_[0-9a-f]{12}$")
 _VENDOR_NAME = "Synthetic Accuracy Fixtures Pvt Ltd"
-_GSTIN = "27AAPFU0939F1ZV"
+_GSTIN = "27ZZZFZ0011Z1ZS"
 _HSN = "8471"
 
 
@@ -506,7 +506,6 @@ def _worker_test_settings(engine: Engine) -> Settings:
         s3_bucket="reconbench-worker-test",
         s3_api_access_key="synthetic-access-key",
         s3_api_secret_key="synthetic-secret-key",
-        public_base_url="http://localhost:5173",
     )
 
 
@@ -521,7 +520,6 @@ def _start_application_worker(engine: Engine, log_path: Path) -> subprocess.Pope
             "RB_S3_BUCKET": settings.s3_bucket,
             "RB_S3_API_ACCESS_KEY": settings.s3_api_access_key.get_secret_value(),
             "RB_S3_API_SECRET_KEY": settings.s3_api_secret_key.get_secret_value(),
-            "RB_PUBLIC_BASE_URL": settings.public_base_url,
             "RB_ENV": "ci",
             "RB_RECONCILIATION_PROCESSES": "1",
         }
@@ -921,7 +919,7 @@ def _insert_5000_benchmark_invoices(
                     "vendor_name": _VENDOR_NAME,
                     "vendor_name_norm": "synthetic accuracy fixtures pvt ltd",
                     "vendor_gstin": _GSTIN,
-                    "vendor_pan": "AAPFU0939F",
+                    "vendor_pan": "ZZZFZ0011Z",
                     "vendor_state_code": "27",
                     "currency": "INR",
                     "taxable_total": taxable,

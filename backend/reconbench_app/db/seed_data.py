@@ -83,6 +83,14 @@ DEFAULT_CONFIG = json.loads(r"""
       "nonexact_tail_min_digits": 5,
       "proof_by_match": "on"
     },
+    "numbering": {
+      "po": null,
+      "service_po": null,
+      "grn": null,
+      "short": null,
+      "bare_forms": false,
+      "po_prefix_misreads": []
+    },
     "synonyms": {
       "po_refs": [
         "PO No",

@@ -195,9 +195,57 @@ def _normalized_uom(line: DocLine, aliases: dict[str, str]) -> tuple[str | None,
     return (raw or None), False
 
 
+def is_serial_like(token: str) -> bool:
+    """A unit serial printed in a description: 8+ plain letters and digits, both present."""
+
+    return (
+        len(token) >= 8
+        and re.fullmatch(r"[a-z0-9]+", token) is not None
+        and any(char.isdigit() for char in token)
+        and any(char.isalpha() for char in token)
+    )
+
+
+def _drop_tokens(item: NormalizedItem, dropped: set[str]) -> NormalizedItem:
+    tokens = tuple(token for token in item.tokens if token not in dropped)
+    return NormalizedItem(
+        description=" ".join(tokens),
+        tokens=tokens,
+        spec_tokens=tuple(token for token in item.spec_tokens if token not in dropped),
+    )
+
+
+def _without_one_sided_serials(
+    left: NormalizedItem, right: NormalizedItem
+) -> tuple[NormalizedItem, NormalizedItem]:
+    """Set aside serial codes only one side prints (the other prints them on separate rows).
+
+    A side's serials are set aside only when the other side has no serial of its own that this
+    side lacks: two different codes on both sides stay and count against the match. Nothing is
+    set aside when it would leave a side without words.
+    """
+
+    left_serials = {token for token in left.tokens if is_serial_like(token)}
+    right_serials = {token for token in right.tokens if is_serial_like(token)}
+    left_only, right_only = left_serials - right_serials, right_serials - left_serials
+    if left_only and right_only:
+        return left, right
+    dropped = left_only | right_only
+    if not dropped:
+        return left, right
+    new_left, new_right = _drop_tokens(left, dropped), _drop_tokens(right, dropped)
+    if not new_left.tokens or not new_right.tokens:
+        return left, right
+    return new_left, new_right
+
+
 def _line_similarity(left: DocLine, right: DocLine, config: AlignmentConfig) -> Decimal:
     left_description = normalize_item_text(_field_value(left.description) or "")
     right_description = normalize_item_text(_field_value(right.description) or "")
+    if _commercially_identical(left, right):
+        left_description, right_description = _without_one_sided_serials(
+            left_description, right_description
+        )
     description = _description_score(left_description, right_description)
     spec_conflict = description is not None and spec_tokens_conflict(
         left_description, right_description

@@ -20,7 +20,7 @@ from test_phase4_reconciliation import (
 )
 
 
-def _gstin(state: str, body: str = "AAPFU0939F1Z") -> str:
+def _gstin(state: str, body: str = "ZZZFZ0011Z1Z") -> str:
     head = state + body
     return head + calculate_gstin_checksum(head)
 

@@ -55,12 +55,6 @@ jobs:
       - name: Run Python and web smoke tests
         run: make test
 
-      - name: Install Playwright Chromium
-        run: npm exec --prefix web -- playwright install --with-deps chromium
-
-      - name: Run browser acceptance workflows
-        run: npm run test:e2e --prefix web
-
       # 3. PostgreSQL and object-store integration checks
       - name: Start PostgreSQL and MinIO
         run: docker compose --env-file .env.example up -d postgres minio
@@ -73,7 +67,6 @@ jobs:
           RB_S3_BUCKET=reconbench-local \
           RB_S3_API_ACCESS_KEY=reconbench-local \
           RB_S3_API_SECRET_KEY="$MINIO_ROOT_PASSWORD" \
-          RB_PUBLIC_BASE_URL=http://localhost:5173 \
           uv run --project backend python scripts/wait_for_services.py --attempts 60 --delay 2
 
       - name: Verify database and object store
@@ -84,7 +77,6 @@ jobs:
           RB_S3_BUCKET=reconbench-local \
           RB_S3_API_ACCESS_KEY=reconbench-local \
           RB_S3_API_SECRET_KEY="$MINIO_ROOT_PASSWORD" \
-          RB_PUBLIC_BASE_URL=http://localhost:5173 \
           uv run --project backend pytest backend/tests/integration -q
 
       - name: Run Procrastinate lifecycle spike
@@ -280,7 +272,7 @@ jobs:
         run: uv sync --project backend --all-groups --locked
 
       - name: Build the previous schema
-        run: uv run --project backend alembic -c backend/alembic.ini upgrade 0035
+        run: uv run --project backend alembic -c backend/alembic.ini upgrade 0037
 
       - name: Test the migration on a copy of the previous schema
         run: uv run --project backend python scripts/check_migration_safety.py

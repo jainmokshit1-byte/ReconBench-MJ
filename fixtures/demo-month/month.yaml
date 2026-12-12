@@ -8,20 +8,20 @@ month: '2026-09'
 run_date: '2026-09-30'
 buyer:
   name: Demo Buyer Manufacturing Pvt Ltd
-  gstin: 27AAACD7777M1Z0
+  gstin: 27ZZZCZ0004Z1ZX
 vendors:
   SF:
     name: Shakti Fasteners Pvt Ltd
-    gstin: 27AAACS1234A1Z2
+    gstin: 27ZZZCC0001Y1ZP
   LP:
     name: Lotus Packaging Industries
-    gstin: 27AABCL5678B1ZI
+    gstin: 27ZZZCZ0006Z1ZV
   BE:
     name: Bharat Electricals Co
-    gstin: 27AAACB9999C1ZB
+    gstin: 27ZZZCZ0003Z1ZY
   VE:
     name: Vardhan Engineering Works
-    gstin: 29AAAPV4321D1ZW
+    gstin: 29ZZZPZ0005Z1Z1
 
 purchase_orders:
 - number: DM-PO-101          # SCN-01 clean three-way match

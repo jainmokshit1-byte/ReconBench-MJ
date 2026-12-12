@@ -999,8 +999,8 @@ def test_scn_15_intra_state_igst_is_flagged() -> None:
     grn = _record(2, _document(_grn_xml(10, accepted=10), DocType.GRN), DocType.GRN)
     invoice_xml = _invoice_xml("INV-TAX-TYPE", 10).replace(
         "<Supplier>Acme Supplies</Supplier>",
-        "<Supplier>Acme Supplies</Supplier><GSTIN>27AAPFU0939F1ZV</GSTIN>"
-        "<BuyerGSTIN>27AAPFU0939F1ZV</BuyerGSTIN>",
+        "<Supplier>Acme Supplies</Supplier><GSTIN>27ZZZFZ0011Z1ZS</GSTIN>"
+        "<BuyerGSTIN>27ZZZFZ0011Z1ZS</BuyerGSTIN>",
     )
     invoice = _record(3, _document(invoice_xml, DocType.INVOICE), DocType.INVOICE)
     snapshot = ReconciliationSnapshot(

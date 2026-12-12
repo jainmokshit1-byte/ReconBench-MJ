@@ -35,7 +35,7 @@ from reconbench_core.schema import Document
 MODEL = "gemini-3.8-flash"
 LOCAL_MODEL = "qwen3.5:9b"
 URL = "http://vllm.example.test/vllm/v1"
-SUPPLIER = "27AAPFU0939F1Z" + calculate_gstin_checksum("27AAPFU0939F1Z")
+SUPPLIER = "27ZZZFZ0011Z1Z" + calculate_gstin_checksum("27ZZZFZ0011Z1Z")
 BOX = (100, 100, 120, 300)
 # Synthetic values that must never appear in a comparison row or a report.
 SYNTHETIC_VALUES = ("SYN-SHADOW-0042", "1180.00", "1190.00", "1000.00", "90.00", "470.00")

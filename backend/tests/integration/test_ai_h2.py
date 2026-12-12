@@ -62,7 +62,7 @@ def _legacy_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
 SENTINEL_KEY = "AIzaSyD-synthetic-h2-key-000000000000000"
 MODEL = "gemini-3.8-flash"
 APPROVAL = "SYNTHETIC-TEST-APPROVAL-1"
-GSTIN = "27AAPFU0939F1ZV"
+GSTIN = "27ZZZFZ0011Z1ZS"
 INVOICE_DATE = date(2026, 4, 10)
 PO_DATE = date(2026, 4, 1)
 PO_NO = "H2-PO-001"
@@ -685,7 +685,6 @@ def _case_client(engine: Engine, world: World) -> TestClient:
         s3_bucket="synthetic-h2",
         s3_api_access_key="synthetic-access",
         s3_api_secret_key="synthetic-secret",
-        public_base_url="https://example.invalid",
         argon2_time_cost=1,
         argon2_memory_cost_kib=8192,
         argon2_parallelism=1,

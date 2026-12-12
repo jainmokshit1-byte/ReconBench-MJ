@@ -35,8 +35,11 @@ from reconbench_core.extraction.consensus import (
     values_agree,
     vision_readings,
 )
+from reconbench_core.extraction.extract import fold_lookalikes
+from reconbench_core.extraction.numbering import NumberingScheme
 from reconbench_core.extraction.values import has_lookalike
 from reconbench_core.extraction.vision import (
+    FOREIGN_PAGES,
     VISION_HEADER_FIELDS,
     VISION_REF_FIELDS,
     VISION_TYPE_FIELDS,
@@ -47,11 +50,13 @@ from reconbench_core.extraction.vision import (
     align_lines,
     vision_document,
 )
+from reconbench_core.normalize.text import canonicalize_document_number
 from reconbench_core.parsers.types import BuyerEntityHint
 from reconbench_core.schema import (
     DocLine,
     DocType,
     Document,
+    FieldEvidence,
     FieldOrigin,
     FieldSource,
     FieldValue,
@@ -70,20 +75,7 @@ Outcome = Literal["agree", "disagree", "ai_only", "ocr_kept", "person_kept", "oc
 
 _HSN_SHAPE = re.compile(r"\d{4}|\d{6}|\d{8}")
 # Page kinds that belong to another document (MG-11; the S05 page-3 case).
-_FOREIGN_PAGES: Mapping[DocType, frozenset[str]] = {
-    DocType.INVOICE: frozenset(
-        {
-            "credit_note",
-            "debit_note",
-            "purchase_order",
-            "goods_receipt",
-            "delivery_challan",
-            "eway_bill",
-        }
-    ),
-    DocType.PO: frozenset({"invoice", "credit_note", "debit_note", "goods_receipt", "eway_bill"}),
-    DocType.GRN: frozenset({"invoice", "credit_note", "debit_note", "purchase_order", "eway_bill"}),
-}
+_FOREIGN_PAGES = FOREIGN_PAGES
 _NOT_FIELDS = frozenset({"doc_type", "extras", "line_no"})
 
 
@@ -107,15 +99,22 @@ class CrossCheck:
     ai: str | None
     ocr: str | None
     reason: str | None = None
+    second_reading: str | None = None
+    """Set by the merge itself only where a second printed reading settled the value."""
+    second_reading_source: str | None = None
 
     def as_dict(self) -> dict[str, str | None]:
-        return {
+        entry: dict[str, str | None] = {
             "field": self.field,
             "outcome": self.outcome,
             "ai": self.ai,
             "ocr": self.ocr,
             "reason": self.reason,
         }
+        if self.second_reading is not None:
+            entry["second_reading"] = self.second_reading
+            entry["second_reading_source"] = self.second_reading_source
+        return entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,6 +371,182 @@ def _zero_taxable_unconfirmed(
     return taxable == 0 and grand > 0
 
 
+OCR_BREAKS_ARITHMETIC = "ocr_breaks_arithmetic"
+DERIVED_FROM_LINES = "derived_from_lines"
+_DERIVE_TOLERANCE = Decimal("1.00")
+"""Rupees: the closing sum of the lines (the same tolerance as the AI line checks)."""
+_SAME_TAX = Decimal("0.02")
+_LINE_TAX_FIELDS = {"cgst": "cgst_amount", "sgst": "sgst_amount", "igst": "igst_amount"}
+_MONEY_STEP = Decimal("0.01")
+
+
+def _ai_amount(field: FieldValue[Any] | None) -> Decimal | None:
+    """A line value the AI read (an OCR-kept value does not count here)."""
+
+    if field is None or field.origin is not FieldOrigin.AI or not isinstance(field.value, Decimal):
+        return None
+    return field.value
+
+
+def _derived_field(
+    value: Decimal, base: FieldValue[Any] | None, policy: MergePolicy, note: str
+) -> FieldValue[Any]:
+    """A header value computed from the AI lines: an AI value, never verified."""
+
+    evidence = FieldEvidence(
+        page=base.evidence.page if base is not None else None,
+        bbox=base.evidence.bbox if base is not None else None,
+        snippet=note,
+    )
+    return FieldValue[Decimal](
+        value=value,
+        confidence=policy.ai_confidence_cap,
+        source=FieldSource.AI,
+        evidence=evidence,
+        origin=FieldOrigin.AI,
+    )
+
+
+def _derive_from_lines(
+    header_update: dict[str, Any],
+    lines: Sequence[DocLine],
+    cross_checks: list[CrossCheck],
+    policy: MergePolicy,
+) -> list[str]:
+    """Header taxes only the OCR read, that break the invoice's own sum, from the AI lines.
+
+    The OCR header tax (a rupee sign read as a leading digit) is left out and replaced by
+    the sum of the AI lines' own tax amounts of that kind, only when the lines plus their
+    taxes (plus a round-off read) close within :data:`_DERIVE_TOLERANCE` on a grand total
+    both readers read the same (or a person checked), and the OCR taxes do not close it.
+    The new value is an AI value a person still has to verify. Returns the names changed.
+    """
+
+    by_field = {item.field: item for item in cross_checks}
+    grand_cross = by_field.get("header:grand_total")
+    grand = _plain(header_update.get("grand_total"))
+    if (
+        grand_cross is None
+        or grand_cross.outcome not in {"agree", "person_kept"}
+        or not isinstance(grand, Decimal)
+        or not lines
+    ):
+        return []
+    amounts = [_ai_amount(line.amount) for line in lines]
+    if any(amount is None for amount in amounts):
+        return []
+    line_sum = sum((a for a in amounts if a is not None), Decimal("0"))
+    kind_sums: dict[str, Decimal] = {}
+    taxes_total = Decimal("0")
+    for line in lines:
+        present = {
+            name: tax
+            for name, attr in _LINE_TAX_FIELDS.items()
+            if (tax := _ai_amount(getattr(line, attr))) is not None
+        }
+        if not present:
+            return []  # a line without a tax amount: the sum proves nothing
+        for name, tax in present.items():
+            kind_sums[name] = kind_sums.get(name, Decimal("0")) + tax
+            taxes_total += tax
+    round_off = _plain(header_update.get("round_off"))
+    round_off = round_off if isinstance(round_off, Decimal) else Decimal("0")
+    if abs(line_sum + taxes_total + round_off - grand) > _DERIVE_TOLERANCE:
+        return []
+    header_taxes = {
+        name: tax
+        for name in _LINE_TAX_FIELDS
+        if isinstance(tax := _plain(header_update.get(name)), Decimal)
+    }
+    if abs(line_sum + sum(header_taxes.values(), Decimal("0")) + round_off - grand) <= (
+        _DERIVE_TOLERANCE
+    ):
+        return []  # the header taxes as read already close the sum
+    changed: list[str] = []
+    for name, header_tax in header_taxes.items():
+        cross = by_field.get(f"header:{name}")
+        derived = kind_sums.get(name)
+        if (
+            cross is None
+            or cross.outcome != "ocr_kept"
+            or derived is None
+            or not all(
+                _ai_amount(getattr(line, _LINE_TAX_FIELDS[name])) is not None for line in lines
+            )
+            or abs(header_tax - derived) <= _SAME_TAX
+        ):
+            continue
+        header_update[name] = _derived_field(
+            derived.quantize(_MONEY_STEP), header_update.get(name), policy, "sum of the line taxes"
+        )
+        index = cross_checks.index(cross)
+        cross_checks[index] = replace(cross, reason=OCR_BREAKS_ARITHMETIC)
+        changed.append(name)
+    if not changed:
+        return []
+    taxable_cross = by_field.get("header:taxable_total")
+    taxable = _plain(header_update.get("taxable_total"))
+    marked = (
+        taxable_cross is not None
+        and taxable_cross.outcome == "ocr_kept"
+        and "lines_vs_taxable" in (taxable_cross.reason or "")
+    )
+    if (taxable is None and taxable_cross is None) or (
+        marked and isinstance(taxable, Decimal) and abs(taxable - line_sum) > _DERIVE_TOLERANCE
+    ):
+        header_update["taxable_total"] = _derived_field(
+            line_sum.quantize(_MONEY_STEP),
+            header_update.get("taxable_total"),
+            policy,
+            "sum of the line amounts",
+        )
+        entry = CrossCheck(
+            "header:taxable_total",
+            "ocr_kept",
+            None,
+            _text(taxable),
+            OCR_BREAKS_ARITHMETIC if taxable is not None else DERIVED_FROM_LINES,
+        )
+        if taxable_cross is not None:
+            cross_checks[cross_checks.index(taxable_cross)] = entry
+        else:
+            cross_checks.append(entry)
+        changed.append("taxable_total")
+    return changed
+
+
+OCR_DISCOUNT_WAS_AI_RATE = "ocr_discount_was_ai_rate"
+_DISCOUNT_RATE_TOLERANCE = Decimal("0.02")
+
+
+def _ocr_discount_was_ai_rate(ocr_discount: FieldValue[Any] | None, ai_line: DocLine) -> bool:
+    """The rules' line discount is the AI's unit rate, and the AI's line closes without one.
+
+    All must hold: the AI read no discount; the rules discount is positive and equals the
+    AI rate; the AI quantity x rate equals the AI amount within Rs 0.02."""
+
+    if ocr_discount is None or ai_line.discount is not None:
+        return False
+    discount = _plain(ocr_discount)
+    rate, quantity, amount = (
+        _plain(ai_line.rate),
+        _plain(ai_line.quantity),
+        _plain(ai_line.amount),
+    )
+    if not (
+        isinstance(discount, Decimal)
+        and isinstance(rate, Decimal)
+        and isinstance(quantity, Decimal)
+        and isinstance(amount, Decimal)
+    ):
+        return False
+    return (
+        discount > 0
+        and discount == rate
+        and abs(quantity * rate - amount) <= _DISCOUNT_RATE_TOLERANCE
+    )
+
+
 def _merge_lines(
     ocr: Document,
     ai: Document,
@@ -410,6 +585,17 @@ def _merge_lines(
                 getattr(ai_line, name),
                 policy,
             )
+            if name == "discount" and _ocr_discount_was_ai_rate(ocr_value, ai_line):
+                # The rules read the unit rate in the discount column; the AI read the
+                # line and its quantity x rate closes on its amount. Not a discount.
+                value = None
+                cross = CrossCheck(
+                    f"line:{ai_line.line_no}:{name}",
+                    "ocr_kept",
+                    None,
+                    _text(_plain(ocr_value)),
+                    OCR_DISCOUNT_WAS_AI_RATE,
+                )
             update[name] = value
             if cross is not None:
                 checks.append(cross)
@@ -431,6 +617,78 @@ def _merge_lines(
     return tuple(lines), checks
 
 
+EWAY_PRINTS_KEY = "eway_prints"
+"""``header.extras`` key (rules reading): the numbers and dates printed on e-way bill pages."""
+EWAY_PAGE_SOURCE = "eway_page"
+
+
+def _eway_settled_doc_no(
+    ocr: Document, header_update: dict[str, Any], cross_checks: list[CrossCheck]
+) -> None:
+    """D-031: an attached e-way bill prints the invoice number; it settles a doubtful one.
+
+    Applies only to a document number the readers did not settle (``disagree`` or
+    ``ai_only``) beside a document date both read the same. The e-way page's printed number
+    must equal exactly one candidate (canonical form, no look-alike folding) and its date
+    the invoice date; any other printed number that could be the same number (look-alike
+    or containing one) stops the rule. Neither reader is changed: the candidate the page
+    prints is selected, with its own origin, and the entry records the second reading.
+    """
+
+    position = next(
+        (n for n, item in enumerate(cross_checks) if item.field == "header:doc_no"), None
+    )
+    date_check = next((item for item in cross_checks if item.field == "header:doc_date"), None)
+    prints = ocr.header.extras.get(EWAY_PRINTS_KEY)
+    if (
+        position is None
+        or date_check is None
+        or date_check.outcome != "agree"
+        or not isinstance(prints, list)
+    ):
+        return
+    entry = cross_checks[position]
+    invoice_date = _plain(header_update.get("doc_date"))
+    if entry.outcome not in {"disagree", "ai_only"} or not isinstance(invoice_date, date):
+        return
+    candidates = [
+        (side, text) for side, text in (("ai", entry.ai), ("ocr", entry.ocr)) if text is not None
+    ]
+    printed = [
+        (canonicalize_document_number(str(item["doc_no"])), str(item["doc_no"]), item)
+        for item in prints
+        if isinstance(item, dict) and item.get("doc_no")
+    ]
+    folded = [fold_lookalikes(text) for _side, text in candidates]
+    related = {
+        canon
+        for canon, raw, _item in printed
+        if any(
+            (mine := fold_lookalikes(raw)) == other or other in mine or mine in other
+            for other in folded
+        )
+    }
+    if len(related) != 1:
+        return
+    [canon] = related
+    matching = [side for side, text in candidates if canonicalize_document_number(text) == canon]
+    if len(matching) != 1:
+        return
+    if not any(
+        canonical == canon and invoice_date.isoformat() in item.get("dates", ())
+        for canonical, _raw, item in printed
+    ):
+        return
+    if matching[0] == "ocr":
+        field = ocr.header.doc_no
+        if field is None or _held_by_person(field):
+            return
+        header_update["doc_no"] = _from_ocr(field)
+    cross_checks[position] = replace(
+        entry, second_reading="agree", second_reading_source=EWAY_PAGE_SOURCE
+    )
+
+
 def merge_readings(
     ocr: Document,
     check: VisionCheck,
@@ -438,12 +696,15 @@ def merge_readings(
     *,
     buyer_entities: Sequence[BuyerEntityHint] = (),
     gst_rates: Sequence[Decimal] | None = None,
+    numbering: NumberingScheme | None = None,
 ) -> MergeResult:
     """The candidate AI version of ``ocr`` (the rules reading of the same file)."""
 
     doc_type = ocr.header.doc_type
     usable, reasons, left_out = _usable_reading(check, doc_type)
-    ai = vision_document(usable, doc_type, buyer_entities=buyer_entities, gst_rates=gst_rates)
+    ai = vision_document(
+        usable, doc_type, buyer_entities=buyer_entities, gst_rates=gst_rates, numbering=numbering
+    )
     # The reader's field names for each model field, to say why a value was left out.
     reader_names: dict[str, list[str]] = {}
     for mapping in (
@@ -479,6 +740,7 @@ def merge_readings(
         header_update[name] = value
         if cross is not None:
             cross_checks.append(cross)
+    _eway_settled_doc_no(ocr, header_update, cross_checks)
     fill: tuple[DocLine, ...] = ()
     if not ai.lines and (sources := _fill_source_lines(check, doc_type)):
         numbered = tuple(replace(line, index=n) for n, line in enumerate(sources, start=1))
@@ -487,6 +749,7 @@ def merge_readings(
             doc_type,
             buyer_entities=buyer_entities,
             gst_rates=gst_rates,
+            numbering=numbering,
         ).lines
     lines, line_checks = _merge_lines(ocr, ai, usable, policy, fill)
     cross_checks.extend(line_checks)
@@ -505,6 +768,11 @@ def merge_readings(
             else item
             for item in cross_checks
         ]
+
+    for name in _derive_from_lines(header_update, lines, cross_checks, policy):
+        # Header taxes only the OCR read that break the invoice's own sum, from the AI lines.
+        if name not in review_fields:
+            review_fields.append(name)
 
     extras = {
         **base_extras,
@@ -555,6 +823,11 @@ def second_reading_needs(merged: Document, check: VisionCheck) -> tuple[CropNeed
         for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
         if isinstance(item, dict)
     }
+    settled = {
+        item.get("field")
+        for item in merged.header.extras.get(CROSS_CHECK_KEY, ())
+        if isinstance(item, dict) and item.get(SECOND_READING_KEY) is not None
+    }
     readings, _unpaired = vision_readings(merged, check)
     needs: list[CropNeed] = []
     for name in SECOND_READING_FIELDS:
@@ -562,6 +835,8 @@ def second_reading_needs(merged: Document, check: VisionCheck) -> tuple[CropNeed
         reading = readings.get(key)
         value = _plain(getattr(merged.header, name, None))
         if outcomes.get(key.text()) != "ai_only" or reading is None or value in (None, "", ()):
+            continue
+        if key.text() in settled:
             continue
         if reading.page is None or reading.box is None:
             continue
@@ -603,6 +878,7 @@ def with_second_readings(merged: Document, outcomes: Mapping[FieldKey, CropOutco
 
 
 __all__ = [
+    "EWAY_PRINTS_KEY",
     "SECOND_READING_FIELDS",
     "SECOND_READING_KEY",
     "second_reading_needs",

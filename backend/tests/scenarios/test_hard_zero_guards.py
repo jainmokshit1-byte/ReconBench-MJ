@@ -43,8 +43,8 @@ from tests.unit import test_phase4_reconciliation as recon_case
 from tests.unit.test_party_role_guard import _invoice as invoice_layout
 from tests.unit.test_party_role_guard import _po as po_layout
 
-VENDOR = gstin("29AABCU9603R1Z")
-BUYER = gstin("27AAPFU0939F1Z")
+VENDOR = gstin("29ZZZCZ0008Z1Z")
+BUYER = gstin("27ZZZFZ0011Z1Z")
 ENTITIES = (BuyerEntityHint(gstin=BUYER, name="Synthetic Buyer Pvt Ltd"),)
 
 
@@ -532,3 +532,54 @@ def test_a_grn_for_a_po_other_receipts_already_took_up_is_never_auto_linked() ->
     assert not receipt._is_auto(receipt._grn_doc(), po)
     free = receipt._po(receipt._po_doc(), billed_out=True, received={})
     assert receipt._is_auto(receipt._grn_doc(), free)
+
+
+def test_a_real_discount_equal_to_the_rate_is_kept_when_the_ai_line_does_not_close() -> None:
+    """The ocr_discount_was_ai_rate rule needs AI quantity x rate = amount; a real discount
+    (the sum would not close) is kept, and the merged document still needs a person."""
+
+    from reconbench_core.extraction.merge import CROSS_CHECK_KEY, merge_readings
+    from reconbench_core.extraction.vision import AcceptedCell, AcceptedLine, Box, VisionCheck
+
+    def fv(value: Decimal) -> dict[str, Any]:
+        return {"value": value, "confidence": "0.80", "source": "rule", "evidence": {}}
+
+    ocr = Document.model_validate(
+        {
+            "header": {"doc_type": "invoice", "extras": {"source": "ocr"}},
+            "lines": (
+                {
+                    "line_no": 1,
+                    "description": fv("Synthetic widget"),
+                    "quantity": fv(Decimal("4")),
+                    "rate": fv(Decimal("50.00")),
+                    "discount": fv(Decimal("50.00")),
+                    "amount": fv(Decimal("150.00")),
+                },
+            ),
+            "needs_verification": True,
+        }
+    )
+    cells = (
+        AcceptedCell("description", "Synthetic widget", "Synthetic widget"),
+        AcceptedCell("quantity", "4", Decimal("4")),
+        AcceptedCell("rate", "50.00", Decimal("50.00")),
+        AcceptedCell("amount", "150.00", Decimal("150.00")),
+    )
+    check = VisionCheck(
+        doc_kind="invoice",
+        fields=(),
+        lines=(AcceptedLine(1, 1, Box(100, 100, 120, 300), cells),),
+        annotations=(),
+        page_kinds=(),
+    )
+    merged = merge_readings(ocr, check).document
+    discount = merged.lines[0].discount
+    assert discount is not None and discount.value == Decimal("50.00")
+    assert merged.needs_verification
+    reasons = [
+        item["reason"]
+        for item in merged.header.extras[CROSS_CHECK_KEY]
+        if item["field"] == "line:1:discount"
+    ]
+    assert reasons == ["not_read"]

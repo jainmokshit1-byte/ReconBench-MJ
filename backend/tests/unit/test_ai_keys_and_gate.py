@@ -249,7 +249,6 @@ def test_api_settings_reject_an_unapproved_enabled_gate(monkeypatch: pytest.Monk
         "RB_S3_BUCKET": "b",
         "RB_S3_API_ACCESS_KEY": "a",
         "RB_S3_API_SECRET_KEY": "s",
-        "RB_PUBLIC_BASE_URL": "http://localhost:5173",
         "RB_AI_EXTERNAL_CALLS": "enabled",
     }.items():
         monkeypatch.setenv(name, value)

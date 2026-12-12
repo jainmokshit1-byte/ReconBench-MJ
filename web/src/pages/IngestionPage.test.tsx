@@ -343,6 +343,29 @@ describe("Ingestion workflow screen", () => {
     expect(await screen.findByRole("button", { name: "View summary" })).toBeInTheDocument();
   });
 
+  it("labels a file that needs review but was proved by reconciliation", async () => {
+    installFetch((url, init) => {
+      const method = init.method ?? "GET";
+      if (url.pathname === "/api/v1/config") return jsonResponse(200, configResponse);
+      if (url.pathname === "/api/v1/batches" && method === "GET") return jsonResponse(200, [{ id: batchId, label: "Synthetic batch", version: 1 }]);
+      if (url.pathname === "/api/v1/files" && method === "GET") {
+        return jsonResponse(200, [
+          makeFile(parsedId, { display_name: "proved.pdf", stage: "needs_review", proved_by_reconciliation: true }),
+          makeFile(mismatchId, { display_name: "open.pdf", stage: "needs_review", proved_by_reconciliation: false }),
+        ], { ETag: '"proved"' });
+      }
+      if (url.pathname === "/api/v1/duplicate-holds") return jsonResponse(200, []);
+      throw new Error(`Unexpected request ${method} ${url.pathname}`);
+    });
+
+    renderPage();
+    const row = (name: string) => screen.getByText(name).closest("tr") as HTMLElement;
+    await screen.findByText("proved.pdf");
+    expect(within(row("proved.pdf")).getByText("Needs review")).toBeInTheDocument();
+    expect(within(row("proved.pdf")).getByText("Proved by reconciliation")).toBeInTheDocument();
+    expect(within(row("open.pdf")).queryByText("Proved by reconciliation")).toBeNull();
+  });
+
   it("asks whether a bundle PDF is split into documents and sends the answer", async () => {
     const message = "This file looks like 3 document(s): PO p1, GRN p2, INVOICE p3.";
     let bundle = makeFile(mismatchId, { display_name: "bundle.pdf", mismatch_state: "suggested", docs_found: 3, docs_new: 3, error_message: message });

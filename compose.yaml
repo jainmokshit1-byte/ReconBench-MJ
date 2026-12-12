@@ -96,11 +96,8 @@ services:
       RB_AI_VLLM_CALLS: ${RB_AI_VLLM_CALLS:-disabled}
       RB_AI_VLLM_ENDPOINTS: ${RB_AI_VLLM_ENDPOINTS:-}
       RB_VISION_READER: ${RB_VISION_READER:-vision_gemini}
-      RB_PUBLIC_BASE_URL: ${RB_PUBLIC_BASE_URL:-http://localhost:5173}
       RB_PDF_OCR_LANGUAGES: ${RB_PDF_OCR_LANGUAGES:-eng}
       RB_LOG_LEVEL: ${RB_LOG_LEVEL:-INFO}
-      RB_OTEL_EXPORTER_OTLP_ENDPOINT: ${RB_OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RB_SENTRY_DSN: ${RB_SENTRY_DSN:-}
     volumes:
       # Public sealing key only; the API never sees the private keyring.
       - ./deploy/secrets/api:/run/ai-keys:ro
@@ -138,7 +135,6 @@ services:
       RB_S3_BUCKET: ${RB_S3_BUCKET:-reconbench-local}
       RB_S3_API_ACCESS_KEY: ${MINIO_ROOT_USER:?Run make up to generate local configuration}
       RB_S3_API_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Run make up to generate local credentials}
-      RB_PUBLIC_BASE_URL: ${RB_PUBLIC_BASE_URL:-http://localhost:5173}
       RB_PDF_OCR_LANGUAGES: ${RB_PDF_OCR_LANGUAGES:-eng}
       # Ingestion, mapping and reconciliation jobs queue the AI hooks, so the
       # worker must see the same deployment gate as the API and AI worker.
@@ -148,8 +144,6 @@ services:
       RB_AI_VLLM_ENDPOINTS: ${RB_AI_VLLM_ENDPOINTS:-}
       RB_VISION_READER: ${RB_VISION_READER:-vision_gemini}
       RB_LOG_LEVEL: ${RB_LOG_LEVEL:-INFO}
-      RB_OTEL_EXPORTER_OTLP_ENDPOINT: ${RB_OTEL_EXPORTER_OTLP_ENDPOINT:-}
-      RB_SENTRY_DSN: ${RB_SENTRY_DSN:-}
     depends_on:
       setup:
         condition: service_completed_successfully
@@ -231,33 +225,6 @@ services:
       retries: 20
       start_period: 5s
     restart: unless-stopped
-
-  pipeline-log:
-    # Read-only pipeline watcher (WI-TRC2). Toggle in .env: RB_PIPELINE_LOG=on|off
-    image: reconbench-worker:latest
-    pull_policy: never
-    init: true
-    restart: unless-stopped
-    command: ["/app/backend/.venv/bin/python", "-m", "reconbench_tools.pipeline_log"]
-    environment:
-      RB_PIPELINE_LOG: ${RB_PIPELINE_LOG:-off}
-      RB_PIPELINE_LOG_VALUES: ${RB_PIPELINE_LOG_VALUES:-masked}
-      RB_PIPELINE_LOG_INTERVAL: ${RB_PIPELINE_LOG_INTERVAL:-3}
-      RB_PIPELINE_LOG_ASCII: ${RB_PIPELINE_LOG_ASCII:-0}
-      PYTHONUNBUFFERED: "1"
-      RB_DATABASE_URL: postgresql+psycopg://reconbench_logreader:${RB_LOGREADER_PASSWORD}@postgres:5432/${POSTGRES_DB:-reconbench}
-    volumes:
-      - ./backend/reconbench_tools:/app/backend/reconbench_tools:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-    read_only: true
-    tmpfs: [/tmp]
-    mem_limit: 256m
-    cpus: 0.25
-    logging:
-      driver: json-file
-      options: { max-size: "10m", max-file: "3" }
 
 volumes:
   postgres_data:

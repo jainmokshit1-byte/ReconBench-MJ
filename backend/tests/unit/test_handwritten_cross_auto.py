@@ -21,13 +21,14 @@ from reconbench_core.schema import (
     LinkState,
     LinkType,
 )
+from scripts.bench_numbering import SCHEME_FY_MONTH_SERIAL as SCHEME
 from tests.unit import test_d4_matching as d4
 
 INVOICE_ID = UUID(int=1)
 PO_ID = UUID(int=2)
 GRN_ID = UUID(int=10)
 EVIDENCE = "three-way handwritten agreement (D-021)"
-ON = MappingConfig(handwritten_cross_auto=True)
+ON = MappingConfig(numbering=SCHEME, handwritten_cross_auto=True)
 
 
 def _verify(document: Document, name: str, state: FieldVerification) -> Document:
@@ -61,6 +62,7 @@ def _run(
     extra_docs: list[MappingDocument] | None = None,
     extra_pos: list[MappingPO] | None = None,
     po_open: bool = True,
+    own_billing: bool = False,
     rejected_po: bool = False,
     config: MappingConfig = ON,
     verify_gstin: bool = True,
@@ -76,7 +78,20 @@ def _run(
     po_doc = po if po is not None else d4._po_document()
     po_source = d4._po(2, po_doc)
     if not po_open:
-        po_source = po_source.model_copy(update={"open_balance": Decimal("0")})
+        # Another document's billing used the whole PO.
+        po_source = po_source.model_copy(
+            update={"open_balance": Decimal("0"), "open_qty_by_line": {1: Decimal("0")}}
+        )
+    if own_billing:
+        # This invoice's own billing used the whole PO: it stays open for this invoice.
+        po_source = po_source.model_copy(
+            update={
+                "open_balance": Decimal("0"),
+                "open_qty_by_line": {1: Decimal("0")},
+                "billed_by_source": {INVOICE_ID: {1: Decimal("2")}},
+                "received_by_source": {GRN_ID: {1: Decimal("2")}},
+            }
+        )
     documents = [invoice_source, d4._source(10, grn_doc), *(extra_docs or [])]
     result = resolve_links(documents, [po_source, *(extra_pos or [])], config)
     return {item.document_id: item for item in result}
@@ -98,8 +113,8 @@ def _assert_suggested(results: dict[UUID, Any]) -> None:
 
 
 def test_policy_off_by_default_keeps_suggestions() -> None:
-    assert MappingConfig().handwritten_cross_auto is False
-    results = _run(config=MappingConfig())
+    assert MappingConfig(numbering=SCHEME).handwritten_cross_auto is False
+    results = _run(config=MappingConfig(numbering=SCHEME))
     links = _inv_links(results)
     assert {link.link_type for link in links} == {LinkType.INV_PO, LinkType.INV_GRN}
     _assert_suggested(results)
@@ -114,7 +129,7 @@ def test_all_conditions_make_both_links_auto() -> None:
     }
     for link in links:
         assert link.state is LinkState.AUTO
-        assert link.confidence >= MappingConfig().link_auto_accept
+        assert link.confidence >= MappingConfig(numbering=SCHEME).link_auto_accept
         assert EVIDENCE in link.evidence
 
 
@@ -154,7 +169,7 @@ def _promote(results: dict[UUID, Any], extra_pos: list[MappingPO] | None = None)
 
 
 def _off_results() -> dict[UUID, Any]:
-    return _run(config=MappingConfig())
+    return _run(config=MappingConfig(numbering=SCHEME))
 
 
 def test_promotion_pass_alone_promotes_unedited_output() -> None:
@@ -258,6 +273,34 @@ def test_closed_po_stays_suggested() -> None:
     assert all(link.state is not LinkState.AUTO for link in _inv_links(results))
 
 
+def test_po_used_up_by_this_invoice_alone_still_promotes() -> None:
+    # D-025: the invoice the link is for must not close its own PO (as in D-024 B2).
+    results = _run(own_billing=True)
+    links = _inv_links(results)
+    assert {link.link_type for link in links} == {LinkType.INV_PO, LinkType.INV_GRN}
+    assert all(link.state is LinkState.AUTO and EVIDENCE in link.evidence for link in links)
+
+
+def test_po_used_up_by_another_document_and_this_invoice_stays_suggested() -> None:
+    po_source = d4._po(2, d4._po_document()).model_copy(
+        update={
+            "open_balance": Decimal("0"),
+            "open_qty_by_line": {1: Decimal("-1")},
+            "billed_by_source": {INVOICE_ID: {1: Decimal("1")}, UUID(int=99): {1: Decimal("2")}},
+            "received_by_source": {GRN_ID: {1: Decimal("2")}},
+        }
+    )
+    inv = _verify(
+        d4._invoice([d4._ref("po", d4.PO_NO), d4._ref("grn", "08-072")]),
+        "vendor_gstin",
+        FieldVerification.SYSTEM_CHECK,
+    )
+    documents = [d4._source(1, inv), d4._source(10, d4._grn_document(total="1180"))]
+    results = {item.document_id: item for item in resolve_links(documents, [po_source], ON)}
+    assert not any(EVIDENCE in link.evidence for link in _inv_links(results))
+    assert all(link.state is not LinkState.AUTO for link in _inv_links(results))
+
+
 def test_second_handwritten_po_ref_naming_another_po_stays_suggested() -> None:
     other = d4._po(3, d4._po_document(number="PO/26-27/08-090"))
     refs = [d4._ref("po", d4.PO_NO), d4._ref("po", "PO/26-27/08-090"), d4._ref("grn", "08-072")]
@@ -280,7 +323,7 @@ def test_invoice_total_off_by_more_than_a_rupee_stays_suggested(total: str) -> N
 
 
 def test_a_person_rejected_link_stays_rejected() -> None:
-    first = _inv_links(_run(config=MappingConfig()))
+    first = _inv_links(_run(config=MappingConfig(numbering=SCHEME)))
     rejected = [
         link.model_copy(update={"state": LinkState.REJECTED})
         for link in first
@@ -294,3 +337,66 @@ def test_a_person_rejected_link_stays_rejected() -> None:
         for link in _inv_links(results)
     )
     assert not any(EVIDENCE in link.evidence for link in _inv_links(results))
+
+
+# --- D-026: a short number the model called a PO number, read as the GRN number by the pool ---
+
+
+def _short(value: str, *, source: str = "model") -> dict[str, Any]:
+    return {**d4._ref("po", value), "short": value, "type_source": source}
+
+
+def _auto_with_evidence(results: dict[UUID, Any]) -> set[LinkType]:
+    return {
+        link.link_type
+        for link in _inv_links(results)
+        if link.state is LinkState.AUTO and EVIDENCE in link.evidence
+    }
+
+
+def test_a_model_typed_short_po_number_that_is_the_grn_number_completes_the_triple() -> None:
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")])
+    assert _auto_with_evidence(results) == {LinkType.INV_PO, LinkType.INV_GRN}
+
+
+def test_the_pool_retype_changes_only_that_reference() -> None:
+    from reconbench_core.mapping.links import _type_short_refs_by_pool, _typed_refs
+
+    inv = d4._invoice([d4._ref("po", d4.PO_NO), _short("08-072")])
+    documents = (d4._source(1, inv), d4._source(10, d4._grn_document()))
+    [retyped, grn] = _type_short_refs_by_pool(documents, (d4._po(2, d4._po_document()),), SCHEME)
+    assert grn is documents[1]
+    assert [ref["normalised"] for ref in _typed_refs(retyped.document, "po")] == [d4.PO_NO]
+    [as_grn] = _typed_refs(retyped.document, "grn")
+    assert as_grn["normalised"] == "08-072" and as_grn["retyped"] == "pool"
+
+
+def test_a_marked_short_po_number_keeps_its_type() -> None:
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072", source="marker")])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_short_number_that_names_a_po_of_the_supplier_keeps_its_type() -> None:
+    twin = d4._po(3, d4._po_document(number="PO/26-27/08-072"))
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")], extra_pos=[twin])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_grn_citing_another_po_keeps_the_short_number_a_po_number() -> None:
+    results = _run(
+        refs=[d4._ref("po", d4.PO_NO), _short("08-072")],
+        grn=d4._grn_document(po_ref="PO/26-27/08-090", total="1180"),
+    )
+    assert _auto_with_evidence(results) == set()
+
+
+def test_a_short_number_alone_without_another_po_reference_keeps_its_type() -> None:
+    results = _run(refs=[_short("08-072")])
+    assert _auto_with_evidence(results) == set()
+
+
+def test_two_supplier_grns_with_that_short_number_keep_its_type() -> None:
+    second = d4._source(11, d4._grn_document(number="GRN/BCSL/25-26/08-072X"))
+    other = d4._source(12, d4._grn_document(number="GRN/OTHR/25-26/08-072"))
+    results = _run(refs=[d4._ref("po", d4.PO_NO), _short("08-072")], extra_docs=[second, other])
+    assert _auto_with_evidence(results) == set()

@@ -29,7 +29,7 @@ def _searchable_invoice_pdf() -> bytes:
         "Order Date: 2026-03-25",
         "Invoice Date: 2026-04-01",
         "Supplier: Acme Components Pvt Ltd",
-        "Vendor GSTIN: 27AAPFU0939F1ZV",
+        "Vendor GSTIN: 27ZZZFZ0011Z1ZS",
         "PO Reference: SYN-PO-0142",
         "Taxable Value: 200.00",
         "CGST: 18.00",
@@ -161,7 +161,7 @@ def _ambiguous_invoice_reference_pdf() -> bytes:
             "Invoice Number: REF-INV-001",
             "Invoice Date: 2026-09-01",
             "Supplier: Acme Components Pvt Ltd",
-            "Vendor GSTIN: 27AAPFU0939F1ZV",
+            "Vendor GSTIN: 27ZZZFZ0011Z1ZS",
             "Buyer's Order No: &",
             "Delivery Note:",
             "PADAMJI ROAD GRANT ROAD EAST MUMBAI",
@@ -223,11 +223,11 @@ def _invoice_with_party_blocks_and_amount_words_pdf() -> bytes:
         (430, 750, "Dated"),
         (300, 735, "INV-GST-001"),
         (430, 735, "28-Aug-26"),
-        (42, 720, "GSTIN/UIN : 27AAPFU0939F1ZV"),
+        (42, 720, "GSTIN/UIN : 27ZZZFZ0011Z1ZS"),
         (42, 704, "PO/26-27/08-222"),
         (42, 680, "Buyer (Bill to)"),
         (42, 666, "Example Buyer Limited"),
-        (42, 651, "GSTIN/UIN : 29AABCU9603R1ZM"),
+        (42, 651, "GSTIN/UIN : 29ZZZCZ0008Z1ZM"),
         (36, 600, "Sl"),
         (105, 600, "Description"),
         (250, 600, "HSN/SAC"),
@@ -420,7 +420,7 @@ def test_pdf_extracts_party_gstins_po_reference_and_total_in_words(
             "file_format": FileFormat.PDF,
             "doc_type": DocType.INVOICE,
             "buyer_entities": (
-                BuyerEntityHint(gstin="29AABCU9603R1ZM", name="Example Buyer Limited"),
+                BuyerEntityHint(gstin="29ZZZCZ0008Z1ZM", name="Example Buyer Limited"),
             ),
         },
     )
@@ -435,9 +435,9 @@ def test_pdf_extracts_party_gstins_po_reference_and_total_in_words(
     assert document.header.vendor_name is not None
     assert document.header.vendor_name.value == "ACME COMPONENTS"
     assert document.header.vendor_gstin is not None
-    assert document.header.vendor_gstin.value == "27AAPFU0939F1ZV"
+    assert document.header.vendor_gstin.value == "27ZZZFZ0011Z1ZS"
     assert document.header.buyer_gstin is not None
-    assert document.header.buyer_gstin.value == "29AABCU9603R1ZM"
+    assert document.header.buyer_gstin.value == "29ZZZCZ0008Z1ZM"
     assert document.header.po_refs is not None
     assert document.header.po_refs.value == ("PO/26-27/08-222",)
     assert document.header.grand_total is not None
